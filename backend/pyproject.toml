@@ -1,0 +1,9 @@
+[project]
+name = "veltrix-backend"
+version = "0.1.0"
+description = "Veltrix Appliances Analyst API"
+requires-python = ">=3.14"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
