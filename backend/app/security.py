@@ -103,14 +103,74 @@ def build_secure_headers(settings: Settings | None = None) -> Secure:
     )
 
 
+# Swagger / ReDoc need scripts + styles; API CSP is intentionally default-src 'none'.
+_DOCS_PATH_PREFIXES = ("/docs", "/redoc", "/openapi.json")
+
+
+def _is_docs_path(path: str) -> bool:
+    return any(path == p or path.startswith(f"{p}/") for p in _DOCS_PATH_PREFIXES)
+
+
+def build_docs_secure_headers(settings: Settings | None = None) -> Secure:
+    """Relaxed CSP so FastAPI Swagger UI / ReDoc can load CDN assets locally."""
+    settings = settings or get_settings()
+
+    csp = (
+        ContentSecurityPolicy()
+        .default_src("'self'")
+        .base_uri("'self'")
+        .script_src("'self'", "https://cdn.jsdelivr.net", "'unsafe-inline'")
+        .style_src("'self'", "https://cdn.jsdelivr.net", "'unsafe-inline'")
+        .img_src("'self'", "data:", "https://fastapi.tiangolo.com")
+        .connect_src("'self'")
+        .frame_ancestors("'none'")
+        .object_src("'none'")
+    )
+
+    hsts = None
+    if settings.security_enable_hsts:
+        hsts = (
+            StrictTransportSecurity()
+            .max_age(settings.security_hsts_max_age)
+            .include_subdomains()
+            .preload()
+        )
+
+    secure_headers = Secure(
+        csp=csp,
+        hsts=hsts,
+        xfo=XFrameOptions().deny(),
+        xcto=XContentTypeOptions().nosniff(),
+        referrer=ReferrerPolicy().no_referrer(),
+        coop=CrossOriginOpenerPolicy().same_origin(),
+        corp=CrossOriginResourcePolicy().cross_origin(),
+        server=Server().set(""),
+        xdfc=XDnsPrefetchControl().off(),
+        xpcdp=XPermittedCrossDomainPolicies().none(),
+    )
+
+    return (
+        secure_headers.allowlist_headers()
+        .deduplicate_headers()
+        .validate_and_normalize_headers()
+    )
+
+
 class SecureHeadersMiddleware(BaseHTTPMiddleware):
     """Apply `secure` response headers on every response."""
 
-    def __init__(self, app: ASGIApp, secure_headers: Secure | None = None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        secure_headers: Secure | None = None,
+        docs_secure_headers: Secure | None = None,
+    ) -> None:
         super().__init__(app)
         self._secure = secure_headers or build_secure_headers()
+        self._docs_secure = docs_secure_headers or build_docs_secure_headers()
 
     async def dispatch(self, request: Request, call_next) -> Response:
         response = await call_next(request)
-        await self._secure.set_headers_async(response)
+        headers = self._docs_secure if _is_docs_path(request.url.path) else self._secure
+        await headers.set_headers_async(response)
         return response

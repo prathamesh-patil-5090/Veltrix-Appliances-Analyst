@@ -13,12 +13,14 @@ from app.db.session import engine
 from app.routers.auth import router as auth_router
 from app.security import (
     SecureHeadersMiddleware,
+    build_docs_secure_headers,
     build_secure_headers,
     limiter,
 )
 
 settings = get_settings()
 secure_headers = build_secure_headers(settings)
+docs_secure_headers = build_docs_secure_headers(settings)
 
 docs_enabled = settings.enable_api_docs and not settings.is_production
 
@@ -41,7 +43,11 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Middleware order: last added runs first on the request path.
 # 1) Trusted hosts  2) CORS  3) Rate limit  4) Security headers on response
-app.add_middleware(SecureHeadersMiddleware, secure_headers=secure_headers)
+app.add_middleware(
+    SecureHeadersMiddleware,
+    secure_headers=secure_headers,
+    docs_secure_headers=docs_secure_headers,
+)
 app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(
     CORSMiddleware,
