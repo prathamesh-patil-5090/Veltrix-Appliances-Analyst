@@ -1,28 +1,30 @@
-import { Shield } from 'lucide-react'
+import { Navigate, Route, Routes } from 'react-router-dom'
 
-function App() {
-  const appName = import.meta.env.APP_NAME
-  const apiBase = import.meta.env.VITE_API_BASE_URL
+import { AppShell } from './components/layout/AppShell'
+import { LeadershipRoute, ProtectedRoute } from './components/routing/ProtectedRoute'
+import ChatPage from './pages/ChatPage'
+import DashboardPage from './pages/DashboardPage'
+import LoginPage from './pages/LoginPage'
+import ProfilePage from './pages/ProfilePage'
+import UsersPage from './pages/UsersPage'
 
+export default function App() {
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white px-6 py-4">
-        <div className="mx-auto flex max-w-5xl items-center gap-3">
-          <Shield className="h-6 w-6 text-slate-700" aria-hidden />
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight">{appName}</h1>
-            <p className="text-sm text-slate-500">API → {apiBase}</p>
-          </div>
-        </div>
-      </header>
-      <section className="mx-auto max-w-5xl px-6 py-10">
-        <p className="text-slate-600">
-          React + Vite + Tailwind + Recharts + Lucide are ready. Shared config
-          loads from <code className="rounded bg-slate-200 px-1">.env.local</code>.
-        </p>
-      </section>
-    </main>
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+
+      <Route element={<ProtectedRoute />}>
+        <Route element={<AppShell />}>
+          <Route index element={<ChatPage />} />
+          <Route path="dashboard" element={<DashboardPage />} />
+          <Route path="profile" element={<ProfilePage />} />
+          <Route element={<LeadershipRoute />}>
+            <Route path="users" element={<UsersPage />} />
+          </Route>
+        </Route>
+      </Route>
+
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   )
 }
-
-export default App

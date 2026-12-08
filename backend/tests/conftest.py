@@ -11,6 +11,12 @@ from app.config import get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
+from app.models.dashboard import (
+    ComplaintCauseRow,
+    DataTrustNote,
+    KpiMetric,
+    RegionalRevenueRow,
+)
 from app.models.enums import UserRole
 from app.models.user import User
 
@@ -94,6 +100,37 @@ async def admin_user(db_session: AsyncSession) -> User:
     await db_session.commit()
     await db_session.refresh(user)
     return user
+
+
+@pytest_asyncio.fixture
+async def dashboard_data(db_session: AsyncSession) -> None:
+    """Mirror of the rows the Alembic migration seeds into Postgres."""
+    db_session.add_all(
+        [
+            KpiMetric(key="net_revenue", label="Q2 Net Revenue", display="Rs 126.0 Cr",
+                      delta="+10.5%", delta_label="like-for-like vs restated Q1",
+                      sentiment="positive", source="q2_business_review.docx", sort_order=1),
+            KpiMetric(key="gross_margin", label="Gross Margin", display="29.0%",
+                      sentiment="neutral", source="q2_business_review.docx", sort_order=2),
+            KpiMetric(key="units_sold", label="Units Sold", display="104,000",
+                      sentiment="neutral", source="q2_business_review.docx", sort_order=3),
+            KpiMetric(key="service_complaints", label="Service Complaints", display="2,210",
+                      delta="+20.1%", delta_label="QoQ", sentiment="negative",
+                      source="service_operations_q2.pdf", sort_order=4),
+            RegionalRevenueRow(region="North", q1_restated=39.0, q2_final=40.0, sort_order=1),
+            RegionalRevenueRow(region="South", q1_restated=36.5, q2_final=44.0, sort_order=2),
+            RegionalRevenueRow(region="West", q1_restated=27.0, q2_final=31.0, sort_order=3),
+            RegionalRevenueRow(region="East", q1_restated=11.5, q2_final=11.0, sort_order=4),
+            ComplaintCauseRow(cause="Compressor", q1=390, q2=760, highlight=True, sort_order=1),
+            ComplaintCauseRow(cause="Installation", q1=680, q2=690, sort_order=2),
+            ComplaintCauseRow(cause="Delivery Damage", q1=430, q2=420, sort_order=3),
+            ComplaintCauseRow(cause="Other", q1=340, q2=340, sort_order=4),
+            DataTrustNote(id=1, excluded_draft_label="DRAFT v0.9",
+                          excluded_draft_value_cr=129.5, q1_unadjusted_total_cr=120.0,
+                          note="DRAFT v0.9 is excluded; Q1 restated."),
+        ]
+    )
+    await db_session.commit()
 
 
 @pytest_asyncio.fixture

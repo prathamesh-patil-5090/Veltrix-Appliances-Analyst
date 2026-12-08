@@ -11,6 +11,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.config import get_settings
 from app.db.session import engine
 from app.routers.auth import router as auth_router
+from app.routers.dashboard import router as dashboard_router
+from app.routers.users import router as users_router
 from app.security import (
     SecureHeadersMiddleware,
     build_docs_secure_headers,
@@ -71,6 +73,8 @@ if settings.trusted_host_list:
     )
 
 app.include_router(auth_router)
+app.include_router(users_router)
+app.include_router(dashboard_router)
 
 
 @app.middleware("http")

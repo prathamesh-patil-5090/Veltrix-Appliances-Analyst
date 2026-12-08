@@ -8,10 +8,12 @@ import { defineConfig } from 'vite'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootEnv = path.resolve(__dirname, '../.env.local')
 
-// Shared monorepo env — same file pydantic-settings reads in the backend
 loadDotenv({ path: rootEnv })
 
-const apiBase = process.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
+// Empty = same-origin via the /api proxy (needed so the HttpOnly refresh
+// cookie is not blocked as cross-site when Vite serves localhost and the
+// API is on 127.0.0.1).
+const apiBase = process.env.VITE_API_BASE_URL ?? ''
 const backendPort = process.env.BACKEND_PORT ?? '8000'
 const backendHost = process.env.BACKEND_HOST ?? '127.0.0.1'
 
@@ -22,10 +24,10 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      // Keep the /api prefix — FastAPI routes are /api/v1/...
       '/api': {
         target: `http://${backendHost}:${backendPort}`,
         changeOrigin: true,
-        rewrite: (p) => p.replace(/^\/api/, ''),
       },
     },
   },

@@ -237,6 +237,37 @@ async def test_register_requires_superuser(
 
 
 @pytest.mark.asyncio
+async def test_update_own_profile_name_and_email(
+    client: AsyncClient,
+    staff_user: User,
+    admin_user: User,
+) -> None:
+    login = await client.post(
+        "/api/v1/auth/login/json",
+        json={"email": "staff@veltrix.example", "password": "staffpass123"},
+    )
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    updated = await client.patch(
+        "/api/v1/auth/me",
+        headers=headers,
+        json={"full_name": "Staff Analyst", "email": "analyst@veltrix.example"},
+    )
+    assert updated.status_code == 200, updated.text
+    body = updated.json()
+    assert body["full_name"] == "Staff Analyst"
+    assert body["email"] == "analyst@veltrix.example"
+
+    conflict = await client.patch(
+        "/api/v1/auth/me",
+        headers=headers,
+        json={"full_name": "Staff Analyst", "email": "admin@veltrix.example"},
+    )
+    assert conflict.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_oauth2_form_login(client: AsyncClient, admin_user: User) -> None:
     login = await client.post(
         "/api/v1/auth/login",

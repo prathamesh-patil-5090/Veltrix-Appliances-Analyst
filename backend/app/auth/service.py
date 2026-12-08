@@ -18,7 +18,7 @@ from app.config import Settings, get_settings
 from app.models.refresh_token import RefreshToken
 from app.models.user import User
 from app.schemas.auth import TokenResponse
-from app.schemas.user import PasswordChange, UserCreate, UserPublic
+from app.schemas.user import PasswordChange, ProfileUpdate, UserCreate, UserPublic
 
 
 async def authenticate_user(
@@ -240,6 +240,36 @@ async def change_password(
     await bump_token_version(db, user)
     await db.commit()
     clear_refresh_cookie(response, settings=settings or get_settings())
+
+
+async def update_profile(
+    *,
+    db: AsyncSession,
+    user: User,
+    payload: ProfileUpdate,
+) -> User:
+    """Update the signed-in user's name and email."""
+    full_name = payload.full_name.strip()
+    if not full_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Full name is required",
+        )
+
+    email = payload.email.lower()
+    if email != user.email:
+        taken = await db.execute(select(User.id).where(User.email == email))
+        if taken.scalar_one_or_none() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Email already registered",
+            )
+        user.email = email
+
+    user.full_name = full_name
+    await db.commit()
+    await db.refresh(user)
+    return user
 
 
 async def register_user(

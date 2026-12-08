@@ -14,10 +14,11 @@ from app.auth.service import (
     register_user,
     revoke_refresh_token,
     rotate_refresh_token,
+    update_profile,
 )
 from app.config import get_settings
 from app.schemas.auth import LoginJSON, TokenResponse
-from app.schemas.user import PasswordChange, UserCreate, UserPublic
+from app.schemas.user import PasswordChange, ProfileUpdate, UserCreate, UserPublic
 from app.security import limiter
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -163,3 +164,17 @@ async def me(
     current_user: CurrentUser,
 ) -> UserPublic:
     return UserPublic.model_validate(current_user)
+
+
+@router.patch("/me", response_model=UserPublic)
+@limiter.limit(get_settings().rate_limit_auth)
+async def update_me(
+    request: Request,
+    response: Response,
+    db: DbSession,
+    current_user: CurrentUser,
+    body: ProfileUpdate,
+) -> UserPublic:
+    """Update the signed-in user's name and email."""
+    user = await update_profile(db=db, user=current_user, payload=body)
+    return UserPublic.model_validate(user)

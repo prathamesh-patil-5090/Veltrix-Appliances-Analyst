@@ -6,6 +6,7 @@
  */
 import apiClient, {
   clearAccessToken,
+  refreshAccessSession,
   setAccessToken,
 } from './client'
 
@@ -38,23 +39,41 @@ export async function loginWithPassword(
   return data
 }
 
-/** Silently renew access token using the HttpOnly refresh cookie. */
+/**
+ * Silently renew access token using the HttpOnly refresh cookie.
+ * Shares the same single-flight lock as the axios 401 interceptor so a
+ * hard refresh cannot rotate the cookie twice and trigger reuse detection.
+ */
 export async function refreshSession(): Promise<TokenResponse | null> {
-  try {
-    const { data } = await apiClient.post<TokenResponse>(
-      '/api/v1/auth/refresh',
-    )
-    setAccessToken(data.access_token)
-    return data
-  } catch {
-    clearAccessToken()
-    return null
-  }
+  const data = await refreshAccessSession()
+  return data as TokenResponse | null
 }
 
 export async function fetchCurrentUser(): Promise<AuthUser> {
   const { data } = await apiClient.get<AuthUser>('/api/v1/auth/me')
   return data
+}
+
+export async function updateProfile(
+  fullName: string,
+  email: string,
+): Promise<AuthUser> {
+  const { data } = await apiClient.patch<AuthUser>('/api/v1/auth/me', {
+    full_name: fullName,
+    email,
+  })
+  return data
+}
+
+/** Backend revokes all refresh tokens + bumps token_version on success. */
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  await apiClient.post('/api/v1/auth/change-password', {
+    current_password: currentPassword,
+    new_password: newPassword,
+  })
 }
 
 /** Revoke current refresh cookie + clear in-memory access token. */

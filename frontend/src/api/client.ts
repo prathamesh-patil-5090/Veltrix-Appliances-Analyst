@@ -8,9 +8,21 @@ export type AppRole = 'staff' | 'leadership'
 
 type RetryConfig = InternalAxiosRequestConfig & { _retry?: boolean }
 
+type RefreshPayload = {
+  access_token: string
+  token_type?: string
+  expires_in?: number
+  user?: unknown
+}
+
+/**
+ * Empty string = same-origin (Vite proxies /api → FastAPI).
+ * Do not fall back with `||` — an intentional empty base must stay empty,
+ * otherwise localhost → 127.0.0.1 becomes cross-site and Lax cookies vanish.
+ */
+const rawBase = import.meta.env.VITE_API_BASE_URL
 const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '') ||
-  'http://127.0.0.1:8000'
+  typeof rawBase === 'string' ? rawBase.replace(/\/$/, '') : ''
 
 /**
  * Access token stays in module memory only.
@@ -26,7 +38,8 @@ let accessToken: string | null = null
 let activeRole: AppRole | null = null
 let sessionId: string | null = null
 
-let refreshPromise: Promise<string | null> | null = null
+/** One shared in-flight refresh — rotation + reuse detection forbids parallel POSTs. */
+let refreshPromise: Promise<RefreshPayload | null> | null = null
 
 export function getAccessToken(): string | null {
   return accessToken
@@ -86,14 +99,17 @@ apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config
 })
 
-async function refreshAccessToken(): Promise<string | null> {
+/**
+ * Rotate the refresh cookie and store the new access token.
+ * Used by AuthProvider bootstrap and by the 401 response interceptor.
+ */
+export function refreshAccessSession(): Promise<RefreshPayload | null> {
   if (!refreshPromise) {
     refreshPromise = refreshClient
-      .post<{ access_token: string }>('/api/v1/auth/refresh')
+      .post<RefreshPayload>('/api/v1/auth/refresh')
       .then((res) => {
-        const token = res.data.access_token
-        setAccessToken(token)
-        return token
+        setAccessToken(res.data.access_token)
+        return res.data
       })
       .catch(() => {
         clearAccessToken()
@@ -123,12 +139,12 @@ apiClient.interceptors.response.use(
     }
 
     original._retry = true
-    const token = await refreshAccessToken()
-    if (!token) {
+    const tokens = await refreshAccessSession()
+    if (!tokens?.access_token) {
       return Promise.reject(error)
     }
 
-    original.headers.set('Authorization', `Bearer ${token}`)
+    original.headers.set('Authorization', `Bearer ${tokens.access_token}`)
     return apiClient.request(original)
   },
 )

@@ -14,6 +14,7 @@ import {
   logout as apiLogout,
   logoutAll as apiLogoutAll,
   refreshSession,
+  updateProfile as apiUpdateProfile,
   type AuthUser,
 } from '../api/auth'
 import { clearAccessToken, getAccessToken } from '../api/client'
@@ -25,6 +26,7 @@ type AuthContextValue = {
   user: AuthUser | null
   isAuthenticated: boolean
   login: (email: string, password: string) => Promise<AuthUser>
+  updateProfile: (fullName: string, email: string) => Promise<AuthUser>
   logout: () => Promise<void>
   logoutAll: () => Promise<void>
 }
@@ -74,6 +76,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return tokens.user
   }, [])
 
+  const updateProfile = useCallback(async (fullName: string, email: string) => {
+    const updated = await apiUpdateProfile(fullName, email)
+    setUser(updated)
+    return updated
+  }, [])
+
   const logout = useCallback(async () => {
     await apiLogout()
     setUser(null)
@@ -92,10 +100,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       isAuthenticated: status === 'authenticated' && Boolean(getAccessToken()),
       login,
+      updateProfile,
       logout,
       logoutAll,
     }),
-    [status, user, login, logout, logoutAll],
+    [status, user, login, updateProfile, logout, logoutAll],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
