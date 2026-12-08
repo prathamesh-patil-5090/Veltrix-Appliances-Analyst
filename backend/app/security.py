@@ -40,6 +40,10 @@ def build_limiter(settings: Settings | None = None) -> Limiter:
     )
 
 
+# Shared limiter instance used by main + routers (SlowAPI requires one object).
+limiter = build_limiter()
+
+
 def build_secure_headers(settings: Settings | None = None) -> Secure:
     """
     Safe defaults for a JSON API consumed by a separate SPA origin.

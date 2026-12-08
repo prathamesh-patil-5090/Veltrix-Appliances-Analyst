@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -34,21 +35,41 @@ class Settings(BaseSettings):
     data_dir: str = "./data"
     reports_dir: str = "./reports"
 
-    # --- Security ---
-    trusted_hosts: str = "localhost,127.0.0.1"     # TrustedHostMiddleware (comma-separated). Empty = skip middleware (local only).
-    security_enable_hsts: bool = False     # HSTS is off in local HTTP; enable in production behind HTTPS.
-    security_hsts_max_age: int = 31_536_000     # HSTS max age (seconds)
-    enable_api_docs: bool = True     # Hide /docs and /redoc outside local/dev.
-    max_request_body_bytes: int = 10 * 1024 * 1024     # Max request body size (bytes) — mitigates oversized upload DoS.
+    # --- Database ---
+    database_url: str = (
+        "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/veltrix"
+    )
 
+    # --- JWT / session auth ---
+    jwt_secret_key: str = "change-me-in-local-env"
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 7
+    refresh_cookie_name: str = "refresh_token"
+    refresh_cookie_secure: bool = False
+    refresh_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    refresh_cookie_path: str = "/api/v1/auth"
+
+    # --- Bootstrap admin (seed script only) ---
+    bootstrap_admin_email: str = ""
+    bootstrap_admin_password: str = ""
+    bootstrap_admin_full_name: str = "Bootstrap Admin"
+
+    # --- Security ---
+    trusted_hosts: str = "localhost,127.0.0.1"
+    security_enable_hsts: bool = False
+    security_hsts_max_age: int = 31_536_000
+    enable_api_docs: bool = True
+    max_request_body_bytes: int = 10 * 1024 * 1024
 
     # --- Rate limiting (slowapi) ---
-    rate_limit_storage_uri: str = "memory://"     # memory:// = in-process (dev). Production: redis://localhost:6379 or memcached://...
+    rate_limit_storage_uri: str = "memory://"
     rate_limit_default: str = "100/minute"
     rate_limit_health: str = "30/minute"
     rate_limit_chat: str = "10/minute"
     rate_limit_upload: str = "5/minute"
     rate_limit_report: str = "5/minute"
+    rate_limit_auth: str = "20/minute"
 
     @property
     def is_production(self) -> bool:
@@ -61,6 +82,12 @@ class Settings(BaseSettings):
     @property
     def trusted_host_list(self) -> list[str]:
         return [h.strip() for h in self.trusted_hosts.split(",") if h.strip()]
+
+    @property
+    def refresh_cookie_secure_effective(self) -> bool:
+        if self.is_production:
+            return True
+        return self.refresh_cookie_secure
 
 
 @lru_cache

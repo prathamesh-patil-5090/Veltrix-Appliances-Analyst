@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -7,22 +9,31 @@ from slowapi.middleware import SlowAPIMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import get_settings
+from app.db.session import engine
+from app.routers.auth import router as auth_router
 from app.security import (
     SecureHeadersMiddleware,
-    build_limiter,
     build_secure_headers,
+    limiter,
 )
 
 settings = get_settings()
-limiter = build_limiter(settings)
 secure_headers = build_secure_headers(settings)
 
 docs_enabled = settings.enable_api_docs and not settings.is_production
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    await engine.dispose()
+
 
 app = FastAPI(
     title=settings.app_name,
     docs_url="/docs" if docs_enabled else None,
     openapi_url="/openapi.json" if docs_enabled else None,
+    lifespan=lifespan,
 )
 
 app.state.limiter = limiter
@@ -51,6 +62,8 @@ if settings.trusted_host_list:
         TrustedHostMiddleware,
         allowed_hosts=[*settings.trusted_host_list, "testserver"],
     )
+
+app.include_router(auth_router)
 
 
 @app.middleware("http")

@@ -1,0 +1,6 @@
+Alembic migrations for the Veltrix backend.
+
+From the `backend/` directory (venv active):
+
+    alembic upgrade head
+    alembic revision --autogenerate -m "describe change"
