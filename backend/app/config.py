@@ -2,7 +2,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.database_url import normalize_database_url
 
 # repo root: backend/app/config.py -> ../../
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -36,9 +39,17 @@ class Settings(BaseSettings):
     reports_dir: str = "./reports"
 
     # --- Database ---
+    # Plain postgresql:// (Neon paste) is auto-normalized to postgresql+asyncpg://
     database_url: str = (
         "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/veltrix"
     )
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: object) -> object:
+        if isinstance(value, str):
+            return normalize_database_url(value)
+        return value
 
     # --- JWT / session auth ---
     jwt_secret_key: str = "change-me-in-local-env"

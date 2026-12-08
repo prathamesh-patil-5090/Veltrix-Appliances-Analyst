@@ -31,6 +31,7 @@ async def lifespan(_app: FastAPI):
     await engine.dispose()
 
 
+
 app = FastAPI(
     title=settings.app_name,
     docs_url="/docs" if docs_enabled else None,
