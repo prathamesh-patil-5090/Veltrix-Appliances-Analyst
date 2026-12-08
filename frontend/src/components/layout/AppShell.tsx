@@ -3,7 +3,6 @@ import {
   ChevronsLeft,
   LogOut,
   MessageSquare,
-  Shield,
   User,
   Users,
 } from 'lucide-react'
@@ -12,6 +11,7 @@ import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 
 import { useAuth } from '../../context/AuthContext'
 import { useRole } from '../../context/RoleContext'
+import { BrandLogo } from '../common/BrandLogo'
 import { RoleBadge } from '../common/RoleBadge'
 
 const NAV = [
@@ -71,18 +71,16 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => setCollapsed(false)}
-              className="rounded-xl bg-slate-900 p-2 text-white hover:bg-slate-800"
+              className="rounded-xl hover:opacity-90"
               aria-label="Expand sidebar"
               title="Expand sidebar"
             >
-              <Shield className="h-4 w-4" aria-hidden />
+              <BrandLogo size={36} />
             </button>
           ) : (
             <>
               <div className="flex min-w-0 items-center gap-2.5" title={appName}>
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white">
-                  <Shield className="h-4 w-4" aria-hidden />
-                </span>
+                <BrandLogo size={36} />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold tracking-tight">
                     {shortBrand}
