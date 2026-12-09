@@ -49,6 +49,8 @@ function StatusPill({ status }: { status: DocStatus }) {
 export default function DocsPage() {
   const { canUseLeadership } = useRole()
   const [docs, setDocs] = useState<DocumentRecord[] | null>(null)
+  const [total, setTotal] = useState(0)
+  const [totalPages, setTotalPages] = useState(1)
   const [error, setError] = useState<string | null>(null)
   const [q, setQ] = useState('')
   const [debouncedQ, setDebouncedQ] = useState('')
@@ -83,56 +85,44 @@ export default function DocsPage() {
 
   const load = useCallback(() => {
     listDocuments({
+      page,
+      page_size: pageSize,
       q: debouncedQ,
       access_level: accessFilter === 'all' ? undefined : accessFilter,
       doc_status: statusFilter === 'all' ? undefined : statusFilter,
+      chunks: chunksFilter === 'all' ? undefined : chunksFilter,
+      size: sizeFilter === 'all' ? undefined : sizeFilter,
+      sort_by: sortBy === 'default' ? 'updated_at' : sortBy,
+      sort_dir: sortBy === 'default' ? 'desc' : sortDir,
     })
-      .then((rows) => {
-        setDocs(rows)
+      .then((res) => {
+        setDocs(res.items)
+        setTotal(res.total)
+        setTotalPages(res.total_pages)
         setError(null)
       })
       .catch((err) => setError(getErrorMessage(err, 'Failed to load documents')))
-  }, [debouncedQ, accessFilter, statusFilter])
+  }, [
+    page,
+    pageSize,
+    debouncedQ,
+    accessFilter,
+    statusFilter,
+    chunksFilter,
+    sizeFilter,
+    sortBy,
+    sortDir,
+  ])
 
   useEffect(() => {
     load()
   }, [load, reloadKey])
 
-  const filteredDocs = useMemo(() => {
-    if (!docs) return null
-    const list = docs.filter((doc) => {
-      if (chunksFilter === '1' && doc.chunk_count !== 1) return false
-      if (chunksFilter === '2-10' && (doc.chunk_count < 2 || doc.chunk_count > 10)) return false
-      if (chunksFilter === '10+' && doc.chunk_count <= 10) return false
-
-      if (sizeFilter === 'small' && doc.file_size_bytes >= 10 * 1024) return false
-      if (
-        sizeFilter === 'medium' &&
-        (doc.file_size_bytes < 10 * 1024 || doc.file_size_bytes > 1024 * 1024)
-      ) {
-        return false
-      }
-      if (sizeFilter === 'large' && doc.file_size_bytes <= 1024 * 1024) return false
-      return true
-    })
-
-    if (sortBy === 'default') return list
-    const dir = sortDir === 'asc' ? 1 : -1
-    return [...list].sort((a, b) => {
-      if (sortBy === 'chunk_count') return (a.chunk_count - b.chunk_count) * dir
-      if (sortBy === 'file_size_bytes') return (a.file_size_bytes - b.file_size_bytes) * dir
-      return a[sortBy].localeCompare(b[sortBy]) * dir
-    })
-  }, [docs, chunksFilter, sizeFilter, sortBy, sortDir])
-
-  const visibleCount = filteredDocs?.length ?? 0
-  const totalPages = Math.max(1, Math.ceil(visibleCount / pageSize))
+  const visibleCount = total
   const currentPage = Math.min(page, totalPages)
   const startIndex = (currentPage - 1) * pageSize
-  const paginatedDocs = useMemo(
-    () => (filteredDocs ? filteredDocs.slice(startIndex, startIndex + pageSize) : null),
-    [filteredDocs, startIndex, pageSize],
-  )
+  const paginatedDocs = docs
+  const filteredDocs = docs
 
   const hasActiveFilters =
     q.trim() !== '' ||
@@ -303,7 +293,7 @@ export default function DocsPage() {
     setBusyId(doc.id)
     try {
       await deleteDocument(doc.id)
-      setDocs((prev) => prev?.filter((d) => d.id !== doc.id) ?? prev)
+      setReloadKey((k) => k + 1)
       toast.success(`Deleted ${doc.filename}.`)
     } catch (err) {
       toast.error(getErrorMessage(err, 'Delete failed'))

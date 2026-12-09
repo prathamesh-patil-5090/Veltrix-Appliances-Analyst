@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Annotated
+from math import ceil
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import (
@@ -9,12 +10,13 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
     status,
 )
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.auth.deps import CurrentUser, DbSession, require_roles
 from app.config import get_settings
@@ -24,6 +26,7 @@ from app.models.user import User
 from app.schemas.docs import (
     DocumentChunkPreview,
     DocumentContentResponse,
+    DocumentListResponse,
     DocumentPublic,
     DocumentUpdate,
     DocumentUploadResponse,
@@ -49,19 +52,32 @@ def _can_access_document(user: User, doc: Document) -> bool:
     return doc.access_level == DocAccessLevel.STAFF
 
 
-@router.get("", response_model=list[DocumentPublic])
+@router.get("", response_model=DocumentListResponse)
 @limiter.limit(get_settings().rate_limit_default)
 async def list_documents(
     request: Request,
     response: Response,
     db: DbSession,
     current_user: CurrentUser,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
     q: str | None = None,
     access_level: DocAccessLevel | None = None,
     doc_status: DocStatus | None = None,
-) -> list[DocumentPublic]:
-    """List documents visible to the caller's role (server-enforced RBAC)."""
-    stmt = select(Document).order_by(Document.updated_at.desc(), Document.filename)
+    chunks: Literal["1", "2-10", "10+"] | None = None,
+    size: Literal["small", "medium", "large"] | None = None,
+    sort_by: Literal[
+        "updated_at",
+        "filename",
+        "access_level",
+        "doc_status",
+        "chunk_count",
+        "file_size_bytes",
+    ] = "updated_at",
+    sort_dir: Literal["asc", "desc"] = "desc",
+) -> DocumentListResponse:
+    """List documents visible to the caller's role (server-enforced RBAC + pagination)."""
+    stmt = select(Document)
     if not _viewer_is_leadership(current_user):
         stmt = stmt.where(Document.access_level == DocAccessLevel.STAFF)
     if access_level is not None:
@@ -76,9 +92,50 @@ async def list_documents(
     if q and q.strip():
         needle = f"%{q.strip().lower()}%"
         stmt = stmt.where(Document.filename.ilike(needle))
+    if chunks == "1":
+        stmt = stmt.where(Document.chunk_count == 1)
+    elif chunks == "2-10":
+        stmt = stmt.where(Document.chunk_count >= 2, Document.chunk_count <= 10)
+    elif chunks == "10+":
+        stmt = stmt.where(Document.chunk_count > 10)
+    if size == "small":
+        stmt = stmt.where(Document.file_size_bytes < 10 * 1024)
+    elif size == "medium":
+        stmt = stmt.where(
+            Document.file_size_bytes >= 10 * 1024,
+            Document.file_size_bytes <= 1024 * 1024,
+        )
+    elif size == "large":
+        stmt = stmt.where(Document.file_size_bytes > 1024 * 1024)
 
-    result = await db.execute(stmt)
-    return [DocumentPublic.model_validate(d) for d in result.scalars().all()]
+    total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
+    total_pages = max(1, ceil(total / page_size))
+
+    sort_columns = {
+        "updated_at": Document.updated_at,
+        "filename": Document.filename,
+        "access_level": Document.access_level,
+        "doc_status": Document.doc_status,
+        "chunk_count": Document.chunk_count,
+        "file_size_bytes": Document.file_size_bytes,
+    }
+    col = sort_columns[sort_by]
+    order_clause = col.asc() if sort_dir == "asc" else col.desc()
+
+    paged = (
+        stmt.order_by(order_clause, Document.filename.asc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    result = await db.execute(paged)
+    items = [DocumentPublic.model_validate(d) for d in result.scalars().all()]
+    return DocumentListResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
 
 
 @router.post(

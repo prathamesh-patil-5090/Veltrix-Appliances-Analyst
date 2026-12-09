@@ -44,16 +44,42 @@ export type DocumentContent = {
   chunks: DocumentChunkPreview[]
 }
 
+export type DocumentListResponse = {
+  items: DocumentRecord[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+}
+
 export async function listDocuments(params?: {
+  page?: number
+  page_size?: number
   q?: string
   access_level?: DocAccessLevel
   doc_status?: DocStatus
-}): Promise<DocumentRecord[]> {
-  const { data } = await apiClient.get<DocumentRecord[]>('/api/v1/docs', {
+  chunks?: '1' | '2-10' | '10+'
+  size?: 'small' | 'medium' | 'large'
+  sort_by?:
+    | 'updated_at'
+    | 'filename'
+    | 'access_level'
+    | 'doc_status'
+    | 'chunk_count'
+    | 'file_size_bytes'
+  sort_dir?: 'asc' | 'desc'
+}): Promise<DocumentListResponse> {
+  const { data } = await apiClient.get<DocumentListResponse>('/api/v1/docs', {
     params: {
+      page: params?.page ?? 1,
+      page_size: params?.page_size ?? 10,
       q: params?.q?.trim() || undefined,
       access_level: params?.access_level,
       doc_status: params?.doc_status,
+      chunks: params?.chunks,
+      size: params?.size,
+      sort_by: params?.sort_by,
+      sort_dir: params?.sort_dir,
     },
   })
   return data

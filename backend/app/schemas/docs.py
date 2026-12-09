@@ -29,6 +29,14 @@ class DocumentUploadResponse(DocumentPublic):
     already_up_to_date: bool = False
 
 
+class DocumentListResponse(BaseModel):
+    items: list[DocumentPublic]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 class DocumentUpdate(BaseModel):
     access_level: DocAccessLevel | None = None
     doc_status: DocStatus | None = Field(
