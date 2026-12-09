@@ -5,7 +5,14 @@ from app.models.dashboard import (
     KpiMetric,
     RegionalRevenueRow,
 )
-from app.models.enums import ExportFormat, SenderRole, UserRole
+from app.models.document import Document, DocumentChunk
+from app.models.enums import (
+    DocAccessLevel,
+    DocStatus,
+    ExportFormat,
+    SenderRole,
+    UserRole,
+)
 from app.models.export import ExportReport
 from app.models.refresh_token import RefreshToken
 from app.models.user import User
@@ -15,6 +22,10 @@ __all__ = [
     "ChatSession",
     "ComplaintCauseRow",
     "DataTrustNote",
+    "DocAccessLevel",
+    "DocStatus",
+    "Document",
+    "DocumentChunk",
     "ExportFormat",
     "ExportReport",
     "KpiMetric",

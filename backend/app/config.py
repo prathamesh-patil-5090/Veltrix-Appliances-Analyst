@@ -33,10 +33,18 @@ class Settings(BaseSettings):
 
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    embedding_model: str = "nvidia/nemotron-3-embed-1b:free"
+    embedding_model: str = "nvidia/nemotron-3.5-embed-1b:free"
+    embedding_dim: int = 2048
 
     data_dir: str = "./data"
     reports_dir: str = "./reports"
+
+    # --- S3-compatible object storage (Cloudflare R2 / MinIO / AWS) ---
+    aws_endpoint_url_s3: str = ""
+    aws_access_key_id: str = ""
+    aws_secret_access_key: str = ""
+    aws_region: str = "auto"
+    s3_bucket_name: str = "veltrix-dev"
 
     # --- Database ---
     # Plain postgresql:// (Neon paste) is auto-normalized to postgresql+asyncpg://

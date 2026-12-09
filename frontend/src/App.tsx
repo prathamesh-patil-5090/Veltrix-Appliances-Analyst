@@ -4,6 +4,7 @@ import { AppShell } from './components/layout/AppShell'
 import { LeadershipRoute, ProtectedRoute } from './components/routing/ProtectedRoute'
 import ChatPage from './pages/ChatPage'
 import DashboardPage from './pages/DashboardPage'
+import DocsPage from './pages/DocsPage'
 import LoginPage from './pages/LoginPage'
 import ProfilePage from './pages/ProfilePage'
 import UsersPage from './pages/UsersPage'
@@ -17,6 +18,7 @@ export default function App() {
         <Route element={<AppShell />}>
           <Route index element={<ChatPage />} />
           <Route path="dashboard" element={<DashboardPage />} />
+          <Route path="docs" element={<DocsPage />} />
           <Route path="profile" element={<ProfilePage />} />
           <Route element={<LeadershipRoute />}>
             <Route path="users" element={<UsersPage />} />

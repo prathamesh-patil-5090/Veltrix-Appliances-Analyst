@@ -11,6 +11,7 @@ from app.config import get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
+from app.security import limiter
 from app.models.dashboard import (
     ComplaintCauseRow,
     DataTrustNote,
@@ -33,7 +34,10 @@ def _test_settings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("REFRESH_COOKIE_SECURE", "false")
     monkeypatch.setenv("APP_ENV", "local")
     monkeypatch.setenv("ACCESS_TOKEN_EXPIRE_MINUTES", "15")
+    # Shared in-memory limiter; keep auth tests from colliding across the suite.
     get_settings.cache_clear()
+    # Limits are bound at import time; clear shared in-memory counters each test.
+    limiter.reset()
     yield
     get_settings.cache_clear()
 

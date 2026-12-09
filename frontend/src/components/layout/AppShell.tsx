@@ -1,6 +1,7 @@
 import {
   BarChart3,
   ChevronsLeft,
+  FileStack,
   LogOut,
   MessageSquare,
   User,
@@ -17,6 +18,7 @@ import { RoleBadge } from '../common/RoleBadge'
 const NAV = [
   { to: '/', label: 'Analyst Chat', icon: MessageSquare, end: true },
   { to: '/dashboard', label: 'Dashboard', icon: BarChart3, end: false },
+  { to: '/docs', label: 'Documents', icon: FileStack, end: false },
   { to: '/profile', label: 'Profile', icon: User, end: false },
 ] as const
 

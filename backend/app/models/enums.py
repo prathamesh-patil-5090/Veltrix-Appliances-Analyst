@@ -14,3 +14,14 @@ class SenderRole(StrEnum):
 class ExportFormat(StrEnum):
     XLSX = "xlsx"
     PDF = "pdf"
+
+
+class DocAccessLevel(StrEnum):
+    STAFF = "staff"
+    LEADERSHIP = "leadership"
+
+
+class DocStatus(StrEnum):
+    FINAL = "final"
+    DRAFT = "draft"
+    SUPERSEDED = "superseded"
