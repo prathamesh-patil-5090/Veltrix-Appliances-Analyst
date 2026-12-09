@@ -25,6 +25,25 @@ export type DownloadUrl = {
   filename: string
 }
 
+export type DocumentChunkPreview = {
+  chunk_index: number
+  section_label: string | null
+  is_table: boolean
+  content: string
+}
+
+export type DocumentContent = {
+  id: string
+  filename: string
+  content_type: string
+  file_size_bytes: number
+  access_level: DocAccessLevel
+  doc_status: DocStatus
+  chunk_count: number
+  inline_url: string | null
+  chunks: DocumentChunkPreview[]
+}
+
 export async function listDocuments(params?: {
   q?: string
   access_level?: DocAccessLevel
@@ -68,6 +87,11 @@ export async function updateDocument(
 
 export async function getDownloadUrl(docId: string): Promise<DownloadUrl> {
   const { data } = await apiClient.get<DownloadUrl>(`/api/v1/docs/${docId}/download`)
+  return data
+}
+
+export async function getDocumentContent(docId: string): Promise<DocumentContent> {
+  const { data } = await apiClient.get<DocumentContent>(`/api/v1/docs/${docId}/content`)
   return data
 }
 

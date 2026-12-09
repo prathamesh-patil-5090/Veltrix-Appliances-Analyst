@@ -18,10 +18,12 @@ from sqlalchemy import select
 
 from app.auth.deps import CurrentUser, DbSession, require_roles
 from app.config import get_settings
-from app.models.document import Document
+from app.models.document import Document, DocumentChunk
 from app.models.enums import DocAccessLevel, DocStatus, UserRole
 from app.models.user import User
 from app.schemas.docs import (
+    DocumentChunkPreview,
+    DocumentContentResponse,
     DocumentPublic,
     DocumentUpdate,
     DocumentUploadResponse,
@@ -195,6 +197,59 @@ async def download_document(
             detail="Could not prepare the download",
         ) from exc
     return DownloadUrlResponse(url=url, expires_in=expires_in, filename=doc.filename)
+
+
+@router.get("/{doc_id}/content", response_model=DocumentContentResponse)
+@limiter.limit(get_settings().rate_limit_default)
+async def view_document_content(
+    request: Request,
+    response: Response,
+    db: DbSession,
+    current_user: CurrentUser,
+    doc_id: UUID,
+) -> DocumentContentResponse:
+    """Return extracted chunks (and inline URL for PDFs) so the UI can preview the file."""
+    result = await db.execute(select(Document).where(Document.id == doc_id))
+    doc = result.scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_access_document(current_user, doc):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to view this document",
+        )
+
+    chunks_res = await db.execute(
+        select(DocumentChunk)
+        .where(DocumentChunk.document_id == doc.id)
+        .order_by(DocumentChunk.chunk_index.asc())
+    )
+    chunks = [DocumentChunkPreview.model_validate(c) for c in chunks_res.scalars().all()]
+
+    inline_url: str | None = None
+    if doc.content_type == "application/pdf":
+        try:
+            inline_url = get_presigned_download_url(
+                doc.s3_key,
+                expires_in=300,
+                filename=doc.filename,
+                content_type=doc.content_type,
+                disposition="inline",
+            )
+        except Exception:
+            inline_url = None
+
+    return DocumentContentResponse(
+        id=doc.id,
+        filename=doc.filename,
+        content_type=doc.content_type,
+        file_size_bytes=doc.file_size_bytes,
+        access_level=doc.access_level,
+        doc_status=doc.doc_status,
+        chunk_count=doc.chunk_count,
+        inline_url=inline_url,
+        chunks=chunks,
+    )
 
 
 @router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -41,3 +41,24 @@ class DownloadUrlResponse(BaseModel):
     url: str
     expires_in: int
     filename: str
+
+
+class DocumentChunkPreview(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    chunk_index: int
+    section_label: str | None = None
+    is_table: bool = False
+    content: str
+
+
+class DocumentContentResponse(BaseModel):
+    id: UUID
+    filename: str
+    content_type: str
+    file_size_bytes: int
+    access_level: DocAccessLevel
+    doc_status: DocStatus
+    chunk_count: int
+    inline_url: str | None = None
+    chunks: list[DocumentChunkPreview]

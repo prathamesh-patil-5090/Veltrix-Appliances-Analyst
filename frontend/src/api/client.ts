@@ -87,6 +87,9 @@ export const apiClient: AxiosInstance = axios.create({
 })
 
 apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+  if (config.data instanceof FormData) {
+    config.headers.delete('Content-Type')
+  }
   if (accessToken) {
     config.headers.set('Authorization', `Bearer ${accessToken}`)
   }

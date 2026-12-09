@@ -1,0 +1,5 @@
+Veltrix Test Note - Plain Text
+
+Line one with standard text.
+Line two with numbers: 126.0 Cr and 2,210 complaints.
+Line three to test paragraph splitting and metadata tagging.
