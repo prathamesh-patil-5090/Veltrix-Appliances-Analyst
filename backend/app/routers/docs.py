@@ -30,6 +30,7 @@ from app.schemas.docs import (
 from app.security import limiter
 from app.services.ingest import delete_document_fully, ingest_document
 from app.services.storage import get_presigned_download_url
+from app.services.uploads import UploadRejected, read_upload_limited, validate_upload
 
 router = APIRouter(prefix="/api/v1/docs", tags=["docs"])
 
@@ -92,49 +93,36 @@ async def upload_document(
     file: UploadFile = File(...),
     access_level: DocAccessLevel = Form(DocAccessLevel.STAFF),
 ) -> DocumentUploadResponse:
-    if not file.filename:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Filename is required",
-        )
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Empty file",
-        )
     settings = get_settings()
-    if len(raw) > settings.max_request_body_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="File too large",
-        )
+    try:
+        raw = await read_upload_limited(file, settings.max_request_body_bytes)
+        content_type = validate_upload(file.filename or "", raw)
+    except UploadRejected as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    # Staff may not force leadership access unless content auto-detects it.
-    requested = access_level
+    requested = access_level # Staff may not force leadership access unless content auto-detects it.
     if (
         not _viewer_is_leadership(current_user)
         and requested == DocAccessLevel.LEADERSHIP
     ):
         requested = DocAccessLevel.STAFF
 
-    from app.services.ingest import build_object_key
+    try:
+        result = await ingest_document(
+            db=db,
+            filename=file.filename or "",
+            file_bytes=raw,
+            content_type=content_type,
+            uploaded_by_user_id=current_user.id,
+            requested_access=requested,
+            settings=settings,
+        )
+    except UploadRejected as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    existing = await db.execute(
-        select(Document).where(Document.s3_key == build_object_key(file.filename))
-    )
-    replaced = existing.scalar_one_or_none() is not None
-
-    doc = await ingest_document(
-        db=db,
-        filename=file.filename,
-        file_bytes=raw,
-        uploaded_by_user_id=current_user.id,
-        requested_access=requested,
-        settings=settings,
-    )
-    payload = DocumentUploadResponse.model_validate(doc)
-    payload.replaced = replaced
+    payload = DocumentUploadResponse.model_validate(result.document)
+    payload.replaced = result.replaced
+    payload.already_up_to_date = result.already_up_to_date
     return payload
 
 
@@ -194,7 +182,18 @@ async def download_document(
         )
 
     expires_in = 300
-    url = get_presigned_download_url(doc.s3_key, expires_in=expires_in)
+    try:
+        url = get_presigned_download_url(
+            doc.s3_key,
+            expires_in=expires_in,
+            filename=doc.filename,
+            content_type=doc.content_type,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not prepare the download",
+        ) from exc
     return DownloadUrlResponse(url=url, expires_in=expires_in, filename=doc.filename)
 
 

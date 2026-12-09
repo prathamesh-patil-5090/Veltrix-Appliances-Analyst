@@ -197,24 +197,25 @@ export default function DocsPage() {
         </p>
 
         <div className="mt-4 flex flex-wrap items-end gap-3">
-          <div>
-            <label
-              htmlFor="upload-access"
-              className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500"
-            >
-              Access level
-            </label>
-            <select
-              id="upload-access"
-              value={uploadAccess}
-              onChange={(e) => setUploadAccess(e.target.value as DocAccessLevel)}
-              disabled={!canUseLeadership}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-60"
-            >
-              <option value="staff">Staff</option>
-              <option value="leadership">Leadership</option>
-            </select>
-          </div>
+          {canUseLeadership && (
+            <div>
+              <label
+                htmlFor="upload-access"
+                className="mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500"
+              >
+                Access level
+              </label>
+              <select
+                id="upload-access"
+                value={uploadAccess}
+                onChange={(e) => setUploadAccess(e.target.value as DocAccessLevel)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="staff">Staff</option>
+                <option value="leadership">Leadership</option>
+              </select>
+            </div>
+          )}
           <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800">
             <Upload className="h-4 w-4" aria-hidden />
             Choose file

@@ -52,6 +52,7 @@ class Document(Base):
         index=True,
     )
     content_sha256: Mapped[str] = mapped_column(String(64), index=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     uploaded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),

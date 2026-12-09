@@ -7,13 +7,15 @@ import {
   User,
   Users,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 
 import { useAuth } from '../../context/AuthContext'
 import { useRole } from '../../context/RoleContext'
 import { BrandLogo } from '../common/BrandLogo'
 import { RoleBadge } from '../common/RoleBadge'
+
+const SIDEBAR_COLLAPSED_KEY = 'veltrix.sidebar.collapsed'
 
 const NAV = [
   { to: '/', label: 'Analyst Chat', icon: MessageSquare, end: true },
@@ -38,7 +40,22 @@ export function AppShell() {
   const { user, logout } = useAuth()
   const { canUseLeadership } = useRole()
   const navigate = useNavigate()
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true'
+    } catch {
+      return false
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed))
+    } catch {
+      // Ignore storage errors (e.g., private mode / quota)
+    }
+  }, [collapsed])
+
   const appName = import.meta.env.APP_NAME
   const shortBrand = 'Veltrix'
 

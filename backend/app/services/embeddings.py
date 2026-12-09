@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import math
+import random
 import re
 import struct
+from dataclasses import dataclass
 
-from openai import AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
 from app.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_EMBEDDING_DIM = 2048
+FALLBACK_MODEL = "fallback:feature-hash"
+_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
@@ -64,13 +69,39 @@ def _normalize_vector(vec: list[float], dims: int) -> list[float]:
     return [v / norm for v in vec]
 
 
+@dataclass
+class EmbeddingResult:
+    vectors: list[list[float]]
+    model: str
+
+
+def _fallback_batch(texts: list[str], dims: int) -> list[list[float]]:
+    return [_deterministic_embedding(t, dims=dims) for t in texts]
+
+
+async def _embed_batch_with_retry(client: AsyncOpenAI, model: str, batch: list[str]):
+    delay = 0.5
+    for attempt in range(3):
+        try:
+            return await client.embeddings.create(model=model, input=batch)
+        except APIStatusError as exc:
+            if exc.status_code not in _RETRYABLE_STATUS or attempt == 2:
+                raise
+        except (APITimeoutError, APIConnectionError):
+            if attempt == 2:
+                raise
+        await asyncio.sleep(delay + random.random() * 0.25)
+        delay *= 2
+    raise RuntimeError("embedding retries exhausted")
+
+
 async def embed_texts(
     texts: list[str],
     *,
     settings: Settings | None = None,
-) -> list[list[float]]:
+) -> EmbeddingResult:
     if not texts:
-        return []
+        return EmbeddingResult(vectors=[], model=FALLBACK_MODEL)
     cfg = settings or get_settings()
     dims = cfg.embedding_dim or DEFAULT_EMBEDDING_DIM
 
@@ -79,24 +110,28 @@ async def embed_texts(
             "OPENROUTER_API_KEY missing — using deterministic %d-dim embeddings",
             dims,
         )
-        return [_deterministic_embedding(t, dims=dims) for t in texts]
+        return EmbeddingResult(
+            vectors=_fallback_batch(texts, dims),
+            model=FALLBACK_MODEL,
+        )
 
     client = AsyncOpenAI(
         api_key=cfg.openrouter_api_key,
         base_url=cfg.openrouter_base_url,
+        timeout=30.0,
     )
-    out: list[list[float]] = []  # Batch to avoid oversized requests
+    out: list[list[float]] = []
+    used_fallback = False
     batch_size = 32
     for i in range(0, len(texts), batch_size):
         batch = texts[i : i + batch_size]
         try:
-            response = await client.embeddings.create(
-                model=cfg.embedding_model,
-                input=batch,
-            )
+            response = await _embed_batch_with_retry(client, cfg.embedding_model, batch)
             ordered = sorted(response.data, key=lambda d: d.index)
             out.extend([_normalize_vector(list(item.embedding), dims) for item in ordered])
         except Exception:
             logger.exception("OpenRouter embeddings failed; falling back for batch %s", i)
-            out.extend([_deterministic_embedding(t, dims=dims) for t in batch])
-    return out
+            used_fallback = True
+            out.extend(_fallback_batch(batch, dims))
+    model = FALLBACK_MODEL if used_fallback else cfg.embedding_model
+    return EmbeddingResult(vectors=out, model=model)

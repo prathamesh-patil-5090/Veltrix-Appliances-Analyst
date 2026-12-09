@@ -16,6 +16,7 @@ export type DocumentRecord = {
   created_at: string
   updated_at: string
   replaced?: boolean
+  already_up_to_date?: boolean
 }
 
 export type DownloadUrl = {

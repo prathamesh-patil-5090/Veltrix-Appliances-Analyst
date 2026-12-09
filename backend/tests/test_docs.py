@@ -43,7 +43,13 @@ async def test_upload_list_rbac_and_download(
     staff_doc = await client.post(
         "/api/v1/docs/upload",
         headers=staff_headers,
-        files={"file": ("q2_notes.txt", b"Q2 revenue summary for all staff.", "text/plain")},
+        files={
+            "file": (
+                "q2_notes.txt",
+                b"Q2 revenue summary for all staff across the four regions.",
+                "text/plain",
+            )
+        },
         data={"access_level": "staff"},
     )
     assert staff_doc.status_code == 201, staff_doc.text
@@ -56,7 +62,7 @@ async def test_upload_list_rbac_and_download(
         files={
             "file": (
                 "leadership_memo_east.txt",
-                b"RESTRICTED: Leadership only\nEast region memo.",
+                b"RESTRICTED: Leadership only\nEast region memo for leadership review.",
                 "text/plain",
             )
         },
@@ -105,7 +111,13 @@ async def test_patch_and_delete_leadership_only(
     created = await client.post(
         "/api/v1/docs/upload",
         headers=admin_headers,
-        files={"file": ("ops.txt", b"DRAFT v0.1 operations notes", "text/plain")},
+        files={
+            "file": (
+                "ops.txt",
+                b"DRAFT v0.1 operations notes for the service desk this quarter.",
+                "text/plain",
+            )
+        },
         data={"access_level": "staff"},
     )
     assert created.status_code == 201, created.text
@@ -152,7 +164,13 @@ async def test_reupload_replaces_chunks(
     first = await client.post(
         "/api/v1/docs/upload",
         headers=headers,
-        files={"file": ("same.txt", b"version one content", "text/plain")},
+        files={
+            "file": (
+                "same.txt",
+                b"version one content for the regional sales notes file.",
+                "text/plain",
+            )
+        },
         data={"access_level": "staff"},
     )
     assert first.status_code == 201
@@ -161,10 +179,109 @@ async def test_reupload_replaces_chunks(
     second = await client.post(
         "/api/v1/docs/upload",
         headers=headers,
-        files={"file": ("same.txt", b"version two content with more detail", "text/plain")},
+        files={
+            "file": (
+                "same.txt",
+                b"version two content with more detail than the first upload.",
+                "text/plain",
+            )
+        },
         data={"access_level": "staff"},
     )
     assert second.status_code == 201
     assert second.json()["id"] == doc_id
     assert second.json()["replaced"] is True
     assert second.json()["content_sha256"] != first.json()["content_sha256"]
+    assert second.json()["already_up_to_date"] is False
+
+
+@pytest.mark.asyncio
+async def test_identical_reupload_is_already_up_to_date(
+    client: AsyncClient,
+    admin_user: User,
+    mock_s3: MagicMock,
+) -> None:
+    headers = await _login(client, "admin@veltrix.example", "adminpass123")
+    body = b"Identical quarterly notes that should not be embedded twice."
+    first = await client.post(
+        "/api/v1/docs/upload",
+        headers=headers,
+        files={"file": ("same.txt", body, "text/plain")},
+        data={"access_level": "staff"},
+    )
+    assert first.status_code == 201, first.text
+    second = await client.post(
+        "/api/v1/docs/upload",
+        headers=headers,
+        files={"file": ("same.txt", body, "text/plain")},
+        data={"access_level": "staff"},
+    )
+    assert second.status_code == 201, second.text
+    assert second.json()["already_up_to_date"] is True
+    assert second.json()["replaced"] is False
+    assert mock_s3.upload.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_rejects_bad_magic_short_text_and_oversize(
+    client: AsyncClient,
+    admin_user: User,
+    mock_s3: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import get_settings
+
+    headers = await _login(client, "admin@veltrix.example", "adminpass123")
+    bad_pdf = await client.post(
+        "/api/v1/docs/upload",
+        headers=headers,
+        files={"file": ("notes.pdf", b"this is not a pdf document at all", "application/pdf")},
+        data={"access_level": "staff"},
+    )
+    assert bad_pdf.status_code == 400
+
+    short = await client.post(
+        "/api/v1/docs/upload",
+        headers=headers,
+        files={"file": ("tiny.txt", b"too short", "text/plain")},
+        data={"access_level": "staff"},
+    )
+    assert short.status_code == 422
+
+    monkeypatch.setattr(get_settings(), "max_request_body_bytes", 20)
+    huge = await client.post(
+        "/api/v1/docs/upload",
+        headers=headers,
+        files={"file": ("big.txt", b"x" * 40, "text/plain")},
+        data={"access_level": "staff"},
+    )
+    assert huge.status_code == 413
+
+
+def test_table_split_repeats_header() -> None:
+    from app.services.chunking import MAX_CHARS, chunk_blocks
+    from app.services.parsing import ParsedBlock
+
+    header = "region | revenue"
+    row = "north | " + ("1" * 400)
+    text = "\n".join([header, row, row, row, row, row])
+    assert len(text) > MAX_CHARS
+    chunks = chunk_blocks(
+        [ParsedBlock(text=text, section_label="Table", is_table=True)]
+    )
+    assert len(chunks) > 1
+    assert all(chunk.content.startswith(header) for chunk in chunks)
+    assert all(chunk.is_table for chunk in chunks)
+
+
+def test_restricted_marker_is_read_from_extracted_text() -> None:
+    from app.models.enums import DocAccessLevel, DocStatus
+    from app.services.ingest import detect_access_and_status
+
+    access, status = detect_access_and_status(
+        "east.docx",
+        "Body starts here. RESTRICTED: Leadership only. DRAFT v0.2 figures.",
+        DocAccessLevel.STAFF,
+    )
+    assert access == DocAccessLevel.LEADERSHIP
+    assert status == DocStatus.DRAFT

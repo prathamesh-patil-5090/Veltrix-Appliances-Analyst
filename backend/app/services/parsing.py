@@ -9,6 +9,14 @@ from docx import Document as DocxDocument
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph
 
+MAX_PDF_PAGES = 15
+
+
+class ParseLimitError(Exception):
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+        super().__init__(detail)
+
 
 @dataclass
 class ParsedBlock:
@@ -25,7 +33,7 @@ def parse_document(filename: str, file_bytes: bytes) -> list[ParsedBlock]:
         return _parse_docx(file_bytes)
     if lower.endswith((".txt", ".md", ".markdown")):
         return _parse_text(file_bytes)
-    return _parse_text(file_bytes) # Fallback: treat as UTF-8 text
+    raise ParseLimitError("Unsupported file type")
 
 
 def _parse_text(file_bytes: bytes) -> list[ParsedBlock]:
@@ -52,6 +60,8 @@ def _parse_text(file_bytes: bytes) -> list[ParsedBlock]:
 def _parse_pdf(file_bytes: bytes) -> list[ParsedBlock]:
     blocks: list[ParsedBlock] = []
     with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+        if len(pdf.pages) > MAX_PDF_PAGES:
+            raise ParseLimitError(f"PDF exceeds the {MAX_PDF_PAGES} page limit")
         for page_idx, page in enumerate(pdf.pages, start=1):
             section = f"Page {page_idx}"
             tables = page.extract_tables() or []

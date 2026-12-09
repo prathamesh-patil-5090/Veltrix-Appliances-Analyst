@@ -73,13 +73,21 @@ def get_presigned_download_url(
     object_key: str,
     expires_in: int = 300,
     *,
+    filename: str | None = None,
+    content_type: str | None = None,
     settings: Settings | None = None,
 ) -> str:
     cfg = settings or get_settings()
     client = _client(settings)
+    params: dict = {"Bucket": cfg.s3_bucket_name, "Key": object_key}
+    if filename:
+        safe = filename.replace('"', "").replace("\r", "").replace("\n", "")
+        params["ResponseContentDisposition"] = f'attachment; filename="{safe}"'
+    if content_type:
+        params["ResponseContentType"] = content_type
     return client.generate_presigned_url(
         "get_object",
-        Params={"Bucket": cfg.s3_bucket_name, "Key": object_key},
+        Params=params,
         ExpiresIn=expires_in,
     )
 

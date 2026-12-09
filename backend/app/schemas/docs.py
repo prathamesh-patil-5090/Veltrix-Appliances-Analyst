@@ -26,6 +26,7 @@ class DocumentPublic(BaseModel):
 
 class DocumentUploadResponse(DocumentPublic):
     replaced: bool = False
+    already_up_to_date: bool = False
 
 
 class DocumentUpdate(BaseModel):
