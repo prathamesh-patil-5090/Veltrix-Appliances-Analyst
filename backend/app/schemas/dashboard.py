@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel
@@ -45,3 +46,6 @@ class DashboardResponse(BaseModel):
     regional_revenue: list[RegionalRevenue]
     complaints: list[ComplaintCause]
     data_trust: DataTrust
+    refreshed_at: datetime | None = None
+    refresh_status: str | None = None
+    refresh_detail: str | None = None

@@ -37,9 +37,17 @@ export type DashboardData = {
   regional_revenue: RegionalRevenue[]
   complaints: ComplaintCause[]
   data_trust: DataTrust
+  refreshed_at: string | null
+  refresh_status: string | null
+  refresh_detail: string | null
 }
 
 export async function fetchDashboard(): Promise<DashboardData> {
   const { data } = await apiClient.get<DashboardData>('/api/v1/dashboard')
+  return data
+}
+
+export async function refreshDashboard(): Promise<DashboardData> {
+  const { data } = await apiClient.post<DashboardData>('/api/v1/dashboard/refresh')
   return data
 }

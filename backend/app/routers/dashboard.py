@@ -1,17 +1,22 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 
-from app.auth.deps import CurrentUser, DbSession
+from app.auth.deps import CurrentUser, DbSession, require_roles
 from app.config import get_settings
 from app.models.dashboard import (
     ComplaintCauseRow,
+    DashboardMeta,
     DataTrustNote,
     KpiMetric,
     RegionalRevenueRow,
 )
 from app.models.enums import UserRole
+from app.models.user import User
+from app.services.dashboard_refresh import refresh_dashboard
 from app.schemas.dashboard import (
     ComplaintCause,
     DashboardResponse,
@@ -23,15 +28,10 @@ from app.security import limiter
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["dashboard"])
 
+LeadershipUser = Annotated[User, Depends(require_roles(UserRole.LEADERSHIP))]
 
-@router.get("", response_model=DashboardResponse)
-@limiter.limit(get_settings().rate_limit_default)
-async def get_dashboard(
-    request: Request,
-    response: Response,
-    db: DbSession,
-    current_user: CurrentUser,
-) -> DashboardResponse:
+
+async def _dashboard_response(db: DbSession, current_user: User) -> DashboardResponse:
     """Dashboard data read from Postgres. Role comes from the DB user, not client headers."""
     kpis = (
         (await db.execute(select(KpiMetric).order_by(KpiMetric.sort_order)))
@@ -59,6 +59,7 @@ async def get_dashboard(
     trust = (
         await db.execute(select(DataTrustNote).where(DataTrustNote.id == 1))
     ).scalar_one_or_none()
+    meta = await db.get(DashboardMeta, 1)
 
     if not kpis or not regions or not causes or trust is None:
         raise HTTPException(
@@ -99,4 +100,31 @@ async def get_dashboard(
             q1_restated_total_cr=round(sum(r.q1_restated for r in regions), 1),
             note=trust.note,
         ),
+        refreshed_at=meta.refreshed_at if meta else None,
+        refresh_status=meta.status if meta else None,
+        refresh_detail=meta.detail if meta else None,
     )
+
+
+@router.get("", response_model=DashboardResponse)
+@limiter.limit(get_settings().rate_limit_default)
+async def get_dashboard(
+    request: Request,
+    response: Response,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> DashboardResponse:
+    return await _dashboard_response(db, current_user)
+
+
+@router.post("/refresh", response_model=DashboardResponse)
+@limiter.limit(get_settings().rate_limit_default)
+async def rebuild_dashboard(
+    request: Request,
+    response: Response,
+    db: DbSession,
+    current_user: LeadershipUser,
+) -> DashboardResponse:
+    """Rebuild stored figures from indexed documents. Leadership and superusers only."""
+    await refresh_dashboard(db)
+    return await _dashboard_response(db, current_user)

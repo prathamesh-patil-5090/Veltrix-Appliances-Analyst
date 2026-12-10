@@ -22,6 +22,16 @@ from app.services.uploads import UploadRejected
 
 logger = logging.getLogger(__name__)
 
+
+async def _refresh_dashboard_quietly(db: AsyncSession) -> None:
+    """Keep a failed rebuild from failing the upload or delete that triggered it."""
+    try:
+        from app.services.dashboard_refresh import refresh_dashboard
+
+        await refresh_dashboard(db)
+    except Exception:
+        logger.exception("dashboard refresh failed")
+
 PARSE_TIMEOUT_SECONDS = 20
 MIN_EXTRACTED_CHARS = 40
 
@@ -181,6 +191,7 @@ async def ingest_document(
     doc.chunk_count = len(text_chunks)
     await db.commit()
     await db.refresh(doc)
+    await _refresh_dashboard_quietly(db)
     return IngestResult(document=doc, replaced=replaced, already_up_to_date=False)
 
 
@@ -194,6 +205,7 @@ async def delete_document_fully(
     key = doc.s3_key
     await db.execute(delete(Document).where(Document.id == doc.id))
     await db.commit()
+    await _refresh_dashboard_quietly(db)
     try:
         delete_file_from_s3(key, settings=cfg)
     except Exception:

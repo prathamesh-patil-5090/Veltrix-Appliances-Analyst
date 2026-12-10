@@ -1,6 +1,7 @@
 from app.models.chat import ChatMessage, ChatSession, MessageCitation
 from app.models.dashboard import (
     ComplaintCauseRow,
+    DashboardMeta,
     DataTrustNote,
     KpiMetric,
     RegionalRevenueRow,
@@ -21,6 +22,7 @@ __all__ = [
     "ChatMessage",
     "ChatSession",
     "ComplaintCauseRow",
+    "DashboardMeta",
     "DataTrustNote",
     "DocAccessLevel",
     "DocStatus",

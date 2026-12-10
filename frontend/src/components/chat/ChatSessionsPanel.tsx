@@ -1,5 +1,5 @@
 import { MessageSquare, Pencil, Plus, Search, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { ChatSession } from '../../api/chat'
 
@@ -8,7 +8,10 @@ export function ChatSessionsPanel({
   activeId,
   query,
   loading,
+  loadingMore,
+  hasMore,
   onQuery,
+  onLoadMore,
   onSelect,
   onNew,
   onRename,
@@ -18,7 +21,10 @@ export function ChatSessionsPanel({
   activeId: string | null
   query: string
   loading: boolean
+  loadingMore: boolean
+  hasMore: boolean
   onQuery: (value: string) => void
+  onLoadMore: () => void
   onSelect: (sessionId: string) => void
   onNew: () => void
   onRename: (sessionId: string, name: string) => void
@@ -27,6 +33,22 @@ export function ChatSessionsPanel({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  const listRef = useRef<HTMLElement>(null)
+  const sentinelRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const root = listRef.current
+    const sentinel = sentinelRef.current
+    if (!root || !sentinel || !hasMore) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) onLoadMore()
+      },
+      { root, rootMargin: '120px' },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasMore, onLoadMore, sessions.length])
 
   return (
     <aside className="flex h-full w-[280px] shrink-0 flex-col border-r border-slate-200 bg-slate-50">
@@ -53,8 +75,14 @@ export function ChatSessionsPanel({
         </div>
       </div>
       <p className="px-5 pt-2 pb-1 text-[11px] font-medium text-slate-400">Chats</p>
-      <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-4" aria-label="Chat history">
-        {loading && <p className="px-3 py-2 text-[12px] text-slate-400">Loading…</p>}
+      <nav
+        ref={listRef}
+        className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-4"
+        aria-label="Chat history"
+      >
+        {loading && sessions.length === 0 && (
+          <p className="px-3 py-2 text-[12px] text-slate-400">Loading…</p>
+        )}
         {!loading && sessions.length === 0 && (
           <p className="px-3 py-2 text-[12px] text-slate-400">No chats yet</p>
         )}
@@ -147,6 +175,10 @@ export function ChatSessionsPanel({
             </div>
           )
         })}
+        {hasMore && <div ref={sentinelRef} className="h-1" aria-hidden />}
+        {loadingMore && (
+          <p className="px-3 py-2 text-center text-[12px] text-slate-400">Loading more…</p>
+        )}
       </nav>
     </aside>
   )

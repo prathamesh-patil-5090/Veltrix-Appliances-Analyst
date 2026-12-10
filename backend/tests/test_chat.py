@@ -285,6 +285,45 @@ def test_verify_citations_drops_unknown_ids() -> None:
 
 
 @pytest.mark.asyncio
+async def test_session_list_is_paginated(client: AsyncClient, staff_user: User) -> None:
+    headers = await _login(client, "staff@veltrix.example", "staffpass123")
+    created: list[str] = []
+    for _ in range(3):
+        res = await client.post(
+            "/api/v1/chat/sessions",
+            headers=headers,
+            json={"role": "staff"},
+        )
+        assert res.status_code == 201, res.text
+        created.append(res.json()["session_id"])
+
+    first = await client.get(
+        "/api/v1/chat/sessions",
+        headers=headers,
+        params={"page": 1, "page_size": 2, "role": "staff"},
+    )
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["total"] == 3
+    assert body["page"] == 1
+    assert body["page_size"] == 2
+    assert body["total_pages"] == 2
+    assert len(body["items"]) == 2
+
+    second = await client.get(
+        "/api/v1/chat/sessions",
+        headers=headers,
+        params={"page": 2, "page_size": 2, "role": "staff"},
+    )
+    assert second.status_code == 200, second.text
+    seen = [item["session_id"] for item in body["items"]] + [
+        item["session_id"] for item in second.json()["items"]
+    ]
+    assert sorted(seen) == sorted(created)
+    assert len(seen) == len(set(seen))
+
+
+@pytest.mark.asyncio
 async def test_staff_cannot_open_leadership_session(
     client: AsyncClient,
     staff_user: User,
@@ -385,7 +424,13 @@ async def test_ask_is_role_scoped_and_abstains_without_evidence(
     )
     assert exported.status_code == 200
     workbook = load_workbook(filename=io_bytes(exported.content))
-    assert workbook.sheetnames == ["Executive Brief", "Citations Audit"]
+    assert workbook.sheetnames == ["Chat", "Executive Brief", "Citations Audit"]
+    chat_rows = list(workbook["Chat"].iter_rows(min_row=2, values_only=True))
+    questions = [row[1] for row in chat_rows]
+    answers = [row[2] for row in chat_rows]
+    assert "What is the East warehouse consolidation strategy?" in questions
+    assert "What was Q2 net revenue?" in questions
+    assert all(answer for answer in answers)
     audit = workbook["Citations Audit"]
     filenames = [row[1] for row in audit.iter_rows(min_row=2, values_only=True)]
     assert "q2_notes.txt" in filenames

@@ -23,6 +23,7 @@ import { RoleBadge } from '../components/common/RoleBadge'
 import { useRole } from '../context/RoleContext'
 
 const CHAT_SIDEBAR_OPEN_KEY = 'veltrix.chat.sidebar.open'
+const SESSION_PAGE_SIZE = 20
 
 const STARTERS = [
   'What was Q2 net revenue, and how did it grow versus restated Q1?',
@@ -35,7 +36,13 @@ export default function ChatPage() {
   const { activeRole, setSessionId } = useRole()
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [hasMore, setHasMore] = useState(false)
   const [query, setQuery] = useState('')
+  const pageRef = useRef(1)
+  const hasMoreRef = useRef(false)
+  const loadingMoreRef = useRef(false)
+  const loadGen = useRef(0)
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(CHAT_SIDEBAR_OPEN_KEY)
@@ -65,17 +72,53 @@ export default function ChatPage() {
   const previousRole = useRef(activeRole)
   const scroller = useRef<HTMLDivElement>(null)
 
-  const refreshSessions = useCallback(async () => {
-    setSessionsLoading(true)
-    try {
-      const page = await listChatSessions({ role: activeRole, page: 1, page_size: 50, q: query || undefined })
-      setSessions(page.items)
-    } catch (err) {
-      setError(getErrorMessage(err, 'Could not load chats'))
-    } finally {
-      setSessionsLoading(false)
-    }
-  }, [activeRole, query])
+  const loadSessions = useCallback(
+    async (mode: 'reset' | 'more') => {
+      if (mode === 'more' && (loadingMoreRef.current || !hasMoreRef.current)) return
+      const generation = mode === 'reset' ? ++loadGen.current : loadGen.current
+      const nextPage = mode === 'reset' ? 1 : pageRef.current + 1
+      if (mode === 'reset') setSessionsLoading(true)
+      else {
+        loadingMoreRef.current = true
+        setLoadingMore(true)
+      }
+      try {
+        const page = await listChatSessions({
+          role: activeRole,
+          page: nextPage,
+          page_size: SESSION_PAGE_SIZE,
+          q: query || undefined,
+        })
+        if (generation !== loadGen.current) return
+        pageRef.current = page.page
+        const more = page.page < page.total_pages
+        hasMoreRef.current = more
+        setHasMore(more)
+        setSessions((current) => {
+          if (mode === 'reset') return page.items
+          const seen = new Set(current.map((session) => session.session_id))
+          return [...current, ...page.items.filter((session) => !seen.has(session.session_id))]
+        })
+      } catch (err) {
+        if (generation === loadGen.current) {
+          setError(getErrorMessage(err, 'Could not load chats'))
+        }
+      } finally {
+        if (generation === loadGen.current) {
+          loadingMoreRef.current = false
+          setSessionsLoading(false)
+          setLoadingMore(false)
+        }
+      }
+    },
+    [activeRole, query],
+  )
+
+  const refreshSessions = useCallback(() => loadSessions('reset'), [loadSessions])
+
+  const loadMoreSessions = useCallback(() => {
+    void loadSessions('more')
+  }, [loadSessions])
 
   useEffect(() => {
     const handle = window.setTimeout(() => void refreshSessions(), 200)
@@ -284,7 +327,10 @@ export default function ChatPage() {
           activeId={sessionId}
           query={query}
           loading={sessionsLoading}
+          loadingMore={loadingMore}
+          hasMore={hasMore}
           onQuery={setQuery}
+          onLoadMore={loadMoreSessions}
           onSelect={(id) => void openSession(id)}
           onNew={openNew}
           onRename={(id, name) => void onRename(id, name)}

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Float, Integer, String, Text
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -48,3 +50,17 @@ class DataTrustNote(Base):
     excluded_draft_value_cr: Mapped[float] = mapped_column(Float)
     q1_unadjusted_total_cr: Mapped[float] = mapped_column(Float)
     note: Mapped[str] = mapped_column(Text)
+
+
+class DashboardMeta(Base):
+    """Single-row record (id = 1) of the last document rebuild."""
+
+    __tablename__ = "dashboard_meta"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    refreshed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+    status: Mapped[str] = mapped_column(String(16), default="partial")
+    detail: Mapped[str] = mapped_column(Text, default="", server_default="")

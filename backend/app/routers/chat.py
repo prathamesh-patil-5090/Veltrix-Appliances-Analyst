@@ -11,6 +11,8 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font
+from openpyxl.utils import get_column_letter
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
@@ -539,6 +541,58 @@ async def delete_session(
     await db.commit()
 
 
+def _fit_sheet(sheet, widths: dict[str, float], header_row: int = 1) -> None:
+    for column, width in widths.items():
+        sheet.column_dimensions[column].width = width
+    wrap = Alignment(wrap_text=True, vertical="top")
+    for row in sheet.iter_rows():
+        longest = 1
+        for cell in row:
+            cell.alignment = wrap
+            text = "" if cell.value is None else str(cell.value)
+            longest = max(longest, text.count("\n") + 1, (len(text) // 80) + 1)
+        if row[0].row == header_row:
+            for cell in row:
+                cell.font = Font(bold=True)
+        else:
+            sheet.row_dimensions[row[0].row].height = min(120, 16 * longest)
+    sheet.freeze_panes = f"A{header_row + 1}"
+    last_column = get_column_letter(sheet.max_column)
+    sheet.auto_filter.ref = f"A{header_row}:{last_column}{sheet.max_row}"
+
+
+def _qa_rows(messages: list[ChatMessage]) -> list[list[object]]:
+    rows: list[list[object]] = []
+    question: ChatMessage | None = None
+    number = 0
+    for item in messages:
+        if str(item.sender_role) == SenderRole.USER:
+            if question is not None:
+                number += 1
+                rows.append([number, question.content, "", "no", "", ""])
+            question = item
+            continue
+        number += 1
+        sources = "; ".join(
+            f"{cite.document_filename} ({cite.doc_status})" for cite in item.citations
+        )
+        rows.append(
+            [
+                number,
+                question.content if question is not None else "",
+                item.content,
+                "yes" if item.abstained else "no",
+                item.latency_ms if item.latency_ms is not None else "",
+                sources,
+            ]
+        )
+        question = None
+    if question is not None:
+        number += 1
+        rows.append([number, question.content, "", "no", "", ""])
+    return rows
+
+
 @router.get("/sessions/{session_id}/export")
 @limiter.limit(get_settings().rate_limit_report)
 async def export_session(
@@ -570,6 +624,14 @@ async def export_session(
                 item.latency_ms if item.latency_ms is not None else "",
             ]
         )
+    _fit_sheet(brief, {"A": 18, "B": 22, "C": 88, "D": 14, "E": 14}, header_row=6)
+
+    chat = workbook.create_sheet("Chat", 0)
+    chat.append(["#", "Question", "Answer", "Abstained", "Latency ms", "Sources"])
+    for row in _qa_rows(messages):
+        chat.append(row)
+    _fit_sheet(chat, {"A": 6, "B": 48, "C": 88, "D": 14, "E": 14, "F": 42})
+    workbook.active = chat
 
     audit = workbook.create_sheet("Citations Audit")
     audit.append(["Message index", "Document filename", "Section", "Status", "Snippet"])
@@ -584,6 +646,7 @@ async def export_session(
                     citation.snippet,
                 ]
             )
+    _fit_sheet(audit, {"A": 16, "B": 36, "C": 28, "D": 14, "E": 72})
 
     db.add(
         ExportReport(
