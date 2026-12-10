@@ -315,11 +315,16 @@ async def delete_document(
     request: Request,
     response: Response,
     db: DbSession,
-    _: LeadershipUser,
+    current_user: CurrentUser,
     doc_id: UUID,
 ) -> None:
     result = await db.execute(select(Document).where(Document.id == doc_id))
     doc = result.scalar_one_or_none()
     if doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not _can_access_document(current_user, doc):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to delete this document",
+        )
     await delete_document_fully(db=db, doc=doc)

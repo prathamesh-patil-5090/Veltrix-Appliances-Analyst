@@ -6,7 +6,10 @@ import {
   Eye,
   FileText,
   Loader2,
+  MoreVertical,
+  RefreshCw,
   RotateCcw,
+  Shield,
   Trash2,
   Upload,
   X,
@@ -71,6 +74,10 @@ export default function DocsPage() {
   const [uploadingFileName, setUploadingFileName] = useState<string | null>(null)
   const [progress, setProgress] = useState(0)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [bulkDeleting, setBulkDeleting] = useState(false)
+  const [deleteTargets, setDeleteTargets] = useState<DocumentRecord[] | null>(null)
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [previewDoc, setPreviewDoc] = useState<DocumentContent | null>(null)
@@ -161,6 +168,27 @@ export default function DocsPage() {
   useEffect(() => {
     setPage(1)
   }, [debouncedQ, accessFilter, statusFilter, chunksFilter, sizeFilter, sortBy, sortDir, pageSize])
+
+  useEffect(() => {
+    setSelectedIds(new Set())
+    setOpenMenuId(null)
+  }, [page, pageSize, debouncedQ, accessFilter, statusFilter, chunksFilter, sizeFilter, reloadKey])
+
+  useEffect(() => {
+    if (!openMenuId) return
+    function onDocClick() {
+      setOpenMenuId(null)
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setOpenMenuId(null)
+    }
+    window.addEventListener('click', onDocClick)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('click', onDocClick)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [openMenuId])
 
   useEffect(() => {
     if (!uploadModalOpen) return
@@ -286,20 +314,72 @@ export default function DocsPage() {
     }
   }
 
-  async function onDelete(doc: DocumentRecord) {
-    if (!window.confirm(`Delete ${doc.filename}? This removes S3 object and chunks.`)) {
-      return
-    }
-    setBusyId(doc.id)
+  function requestDeleteOne(doc: DocumentRecord) {
+    setDeleteTargets([doc])
+  }
+
+  function requestDeleteSelected() {
+    const targets = (paginatedDocs ?? []).filter((d) => selectedIds.has(d.id))
+    if (targets.length === 0) return
+    setDeleteTargets(targets)
+  }
+
+  async function confirmDeleteTargets() {
+    if (!deleteTargets || deleteTargets.length === 0) return
+    const targets = deleteTargets
+    setBulkDeleting(true)
+    let deleted = 0
     try {
-      await deleteDocument(doc.id)
+      for (const doc of targets) {
+        await deleteDocument(doc.id)
+        deleted += 1
+      }
+      setDeleteTargets(null)
+      setSelectedIds(new Set())
       setReloadKey((k) => k + 1)
-      toast.success(`Deleted ${doc.filename}.`)
+      toast.success(
+        targets.length === 1
+          ? `Deleted ${targets[0].filename}.`
+          : `Deleted ${deleted} documents.`,
+      )
     } catch (err) {
-      toast.error(getErrorMessage(err, 'Delete failed'))
+      if (deleted > 0) setReloadKey((k) => k + 1)
+      toast.error(
+        getErrorMessage(
+          err,
+          targets.length === 1
+            ? 'Delete failed'
+            : `Deleted ${deleted} of ${targets.length}; remaining failed`,
+        ),
+      )
     } finally {
-      setBusyId(null)
+      setBulkDeleting(false)
     }
+  }
+
+  const pageIds = (paginatedDocs ?? []).map((d) => d.id)
+  const allPageSelected =
+    pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id))
+
+  function toggleSelectAllPage() {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (allPageSelected) {
+        for (const id of pageIds) next.delete(id)
+      } else {
+        for (const id of pageIds) next.add(id)
+      }
+      return next
+    })
+  }
+
+  function toggleSelectOne(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
   }
 
   return (
@@ -430,6 +510,33 @@ export default function DocsPage() {
         </button>
       </div>
 
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-100/80 px-4 py-2.5 text-sm">
+          <span className="font-medium text-slate-800">
+            {selectedIds.size} document{selectedIds.size === 1 ? '' : 's'} selected
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              disabled={bulkDeleting}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Clear selection
+            </button>
+            <button
+              type="button"
+              onClick={requestDeleteSelected}
+              disabled={bulkDeleting}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden />
+              Delete selected ({selectedIds.size})
+            </button>
+          </div>
+        </div>
+      )}
+
       {error ? (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           {error}
@@ -443,10 +550,19 @@ export default function DocsPage() {
           No documents match these filters.
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="overflow-visible rounded-xl border border-slate-200 bg-white shadow-sm">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
               <tr>
+                <th className="w-10 px-4 py-3">
+                  <input
+                    type="checkbox"
+                    checked={allPageSelected}
+                    onChange={toggleSelectAllPage}
+                    aria-label="Select all documents on this page"
+                    className="h-4 w-4 rounded border-slate-300 text-slate-900 accent-slate-900"
+                  />
+                </th>
                 {(
                   [
                     ['filename', 'Filename'],
@@ -483,9 +599,20 @@ export default function DocsPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {(paginatedDocs ?? []).map((doc) => {
-                const busy = busyId === doc.id
+                const busy = busyId === doc.id || bulkDeleting
+                const checked = selectedIds.has(doc.id)
+                const menuOpen = openMenuId === doc.id
                 return (
-                  <tr key={doc.id}>
+                  <tr key={doc.id} className={checked ? 'bg-sky-50/50' : undefined}>
+                    <td className="w-10 px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSelectOne(doc.id)}
+                        aria-label={`Select ${doc.filename}`}
+                        className="h-4 w-4 rounded border-slate-300 text-slate-900 accent-slate-900"
+                      />
+                    </td>
                     <td className="px-4 py-3 font-medium">{doc.filename}</td>
                     <td className="px-4 py-3">
                       <RoleBadge role={doc.access_level} />
@@ -499,53 +626,96 @@ export default function DocsPage() {
                     <td className="px-4 py-3 tabular-nums text-slate-600">
                       {formatBytes(doc.file_size_bytes)}
                     </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void onView(doc)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
+                    <td className="relative px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-label={`Actions for ${doc.filename}`}
+                        aria-expanded={menuOpen}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setOpenMenuId(menuOpen ? null : doc.id)
+                        }}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                      >
+                        <MoreVertical className="h-4 w-4" aria-hidden />
+                      </button>
+
+                      {menuOpen && (
+                        <div
+                          role="menu"
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute right-4 top-11 z-30 w-44 rounded-xl border border-slate-200 bg-white py-1.5 text-left shadow-lg"
                         >
-                          <Eye className="h-3.5 w-3.5" aria-hidden /> View
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void onDownload(doc)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          <Download className="h-3.5 w-3.5" aria-hidden /> Download
-                        </button>
-                        {canUseLeadership && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void onToggleAccess(doc)}
-                              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
-                            >
-                              Toggle access
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy || doc.doc_status === 'superseded'}
-                              onClick={() => void onToggleStatus(doc)}
-                              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
-                            >
-                              Toggle status
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void onDelete(doc)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden /> Delete
-                            </button>
-                          </>
-                        )}
-                      </div>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuId(null)
+                              void onView(doc)
+                            }}
+                            className="flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Eye className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuId(null)
+                              void onDownload(doc)
+                            }}
+                            className="flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Download className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+                            Download
+                          </button>
+                          {canUseLeadership && (
+                            <>
+                              <div className="my-1 border-t border-slate-100" />
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null)
+                                  void onToggleAccess(doc)
+                                }}
+                                className="flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                <Shield className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+                                Toggle access
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={doc.doc_status === 'superseded'}
+                                onClick={() => {
+                                  setOpenMenuId(null)
+                                  void onToggleStatus(doc)
+                                }}
+                                className="flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+                                Toggle status
+                              </button>
+                            </>
+                          )}
+                          <div className="my-1 border-t border-slate-100" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuId(null)
+                              requestDeleteOne(doc)
+                            }}
+                            className="flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                            Delete
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 )
@@ -595,6 +765,90 @@ export default function DocsPage() {
                 className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Next
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteTargets && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+          onClick={() => {
+            if (!bulkDeleting) setDeleteTargets(null)
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm delete"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600">
+                  <Trash2 className="h-5 w-5" aria-hidden />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    {deleteTargets.length === 1
+                      ? 'Delete document?'
+                      : `Delete ${deleteTargets.length} documents?`}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    This permanently removes the file from storage and all indexed chunks.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setDeleteTargets(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
+                aria-label="Close delete confirmation"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 max-h-40 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+              {deleteTargets.length === 1 ? (
+                <span className="font-medium text-slate-900">
+                  {deleteTargets[0].filename}
+                </span>
+              ) : (
+                <ul className="list-disc space-y-1 pl-4">
+                  {deleteTargets.map((doc) => (
+                    <li key={doc.id} className="truncate font-medium text-slate-900">
+                      {doc.filename}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setDeleteTargets(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => void confirmDeleteTargets()}
+                className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-60"
+              >
+                {bulkDeleting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+                {bulkDeleting
+                  ? 'Deleting…'
+                  : deleteTargets.length === 1
+                    ? 'Delete file'
+                    : `Delete ${deleteTargets.length} files`}
               </button>
             </div>
           </div>

@@ -4,8 +4,9 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, Uuid, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, Uuid, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.types import JSON
 
 from app.db.base import Base
 from app.models.enums import SenderRole, UserRole
@@ -29,6 +30,7 @@ class ChatSession(Base):
         index=True,
     )
     active_role: Mapped[UserRole] = mapped_column(String(32), default=UserRole.STAFF)
+    session_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -47,6 +49,7 @@ class ChatSession(Base):
     )
     export_reports: Mapped[list[ExportReport]] = relationship(
         back_populates="session",
+        cascade="all, delete-orphan",
     )
 
 
@@ -67,6 +70,8 @@ class ChatMessage(Base):
     sender_role: Mapped[SenderRole] = mapped_column(String(32))
     content: Mapped[str] = mapped_column(Text)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    abstained: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    chart_payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -95,5 +100,7 @@ class MessageCitation(Base):
     chunk_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), index=True)
     document_filename: Mapped[str] = mapped_column(String(512))
     section_label: Mapped[str] = mapped_column(String(255))
+    doc_status: Mapped[str] = mapped_column(String(32), default="final", server_default="final")
+    snippet: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     message: Mapped[ChatMessage] = relationship(back_populates="citations")
