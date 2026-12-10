@@ -21,6 +21,8 @@ import { ChatSessionsPanel } from '../components/chat/ChatSessionsPanel'
 import { RoleBadge } from '../components/common/RoleBadge'
 import { useRole } from '../context/RoleContext'
 
+const CHAT_SIDEBAR_OPEN_KEY = 'veltrix.chat.sidebar.open'
+
 const STARTERS = [
   'What was Q2 net revenue, and how did it grow versus restated Q1?',
   'What drove the increase in Q2 service complaints?',
@@ -29,11 +31,26 @@ const STARTERS = [
 ]
 
 export default function ChatPage() {
-  const { activeRole, canUseLeadership, setActiveRole, setSessionId } = useRole()
+  const { activeRole, setSessionId } = useRole()
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(true)
   const [query, setQuery] = useState('')
-  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(CHAT_SIDEBAR_OPEN_KEY)
+      return saved === null ? true : saved === 'true'
+    } catch {
+      return true
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHAT_SIDEBAR_OPEN_KEY, String(sidebarOpen))
+    } catch {
+      // Ignore storage errors
+    }
+  }, [sidebarOpen])
   const [sessionId, setLocalSessionId] = useState<string | null>(null)
   const [title, setTitle] = useState('New chat')
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -275,24 +292,7 @@ export default function ChatPage() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {canUseLeadership ? (
-              <div className="inline-flex rounded-lg border border-slate-200 p-0.5">
-                {(['staff', 'leadership'] as const).map((role) => (
-                  <button
-                    key={role}
-                    type="button"
-                    onClick={() => setActiveRole(role)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                      activeRole === role ? 'bg-slate-900 text-white' : 'text-slate-500'
-                    }`}
-                  >
-                    {role === 'staff' ? 'Staff' : 'Leadership'}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <RoleBadge role={activeRole} />
-            )}
+            <RoleBadge role={activeRole} />
             <button
               type="button"
               onClick={() => void onExport()}
