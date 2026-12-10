@@ -24,5 +24,4 @@ frontend/.vite/
 *.swp
 
 # Generated
-reports/
 *.xlsx
