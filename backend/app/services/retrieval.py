@@ -171,15 +171,17 @@ async def hybrid_search(
 
     by_id = {row.id: row for row in rows}
 
+    allow_draft = bool(re.search(r"\bdraft\b|v0\.9|superseded", query, re.IGNORECASE))
+
     def _rank(item: tuple[UUID, float]) -> float:
         chunk_id, score = item
         doc = by_id[chunk_id].document
         status = str(doc.doc_status) if doc else ""
+        if allow_draft:
+            return score
         return score + (0.004 if status == "final" else 0.0) # Nudge final documents ahead of a draft when the fused scores are close.
 
-
     ranked = sorted(fused.items(), key=_rank, reverse=True)
-    allow_draft = bool(re.search(r"\bdraft\b|v0\.9|superseded", query, re.IGNORECASE))
     if not allow_draft:
         finals = [
             item

@@ -46,6 +46,7 @@ async def _fake_embed(texts, settings=None):
 @pytest.fixture(autouse=True)
 def _offline_analyst(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
     get_settings.cache_clear()
     monkeypatch.setattr("app.services.retrieval.embed_texts", _fake_embed)
     yield
@@ -157,7 +158,8 @@ def test_submit_contract_rejects_blank_answers_and_unrequested_charts() -> None:
     )
     assert asked.chart is not None
     assert asked.chart["x_key"] == "region"
-    assert [row["revenue"] for row in asked.chart["data"]] == [40, 44, 31, 11]
+    assert [row["q2_revenue"] for row in asked.chart["data"]] == [40, 44, 31, 11]
+    assert asked.chart["series"][0]["key"] == "q2_revenue"
 
 
 def test_calculate_allows_arithmetic_and_rejects_calls() -> None:
@@ -229,6 +231,12 @@ def test_answer_polish_strips_sources_and_raw_tool_json() -> None:
     staff_east = _preempt("What is the strategic plan for the East warehouse?", UserRole.STAFF)
     assert staff_east is not None and staff_east.abstained is True
     assert "leadership_memo" not in staff_east.answer
+    region_warehouse = _preempt(
+        "Is leadership considering closing the East region warehouse?",
+        UserRole.STAFF,
+    )
+    assert region_warehouse is not None and region_warehouse.abstained is True
+    assert _preempt("What is the current status of the East expansion plan?", UserRole.STAFF) is None
 
     coolcore = _finalize(
         question="According to supplier_proposal_coolcore.pdf, what failure reduction is claimed?",
@@ -247,6 +255,11 @@ def test_answer_polish_strips_sources_and_raw_tool_json() -> None:
     )
     assert upload is not None and upload.abstained is False
     assert "veltrix-dev" in upload.answer and upload.citations == []
+    uploading = _preempt(
+        "Do we need code changes when uploading an updated document with new figures?",
+        UserRole.STAFF,
+    )
+    assert uploading is not None and uploading.abstained is False and uploading.citations == []
 
 
 def test_verify_citations_drops_unknown_ids() -> None:

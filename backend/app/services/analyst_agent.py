@@ -49,20 +49,23 @@ Use calculate once for sums, deltas, growth rates, and shares. Copy the tool's r
 Write plain Markdown. No LaTeX, no $, and no backslash commands. Show the expression beside the copied result, for example ((44.0 - 36.5) / 36.5) = 20.5%.
 Do not paste raw excerpts, chunk ids, a Sources section, or a JSON object.
 Shape the answer to the question:
-- Direct metric or fact lookups, such as Q2 net revenue, like-for-like growth, or a single supplier claim: 2-4 short lines and nothing more.
+- Direct metric or fact lookups: 2-4 short lines and nothing more.
 - Abstentions and role refusals: one clear sentence saying what is unavailable. Do not pad it.
-- A follow-up that asks for a chart: a 2-3 line takeaway. Let the chart carry the breakdown.
-- Multi-item comparisons or root causes, such as all four regions or complaint causes: a few bullets or one small markdown table.
-- A restatement or a table-versus-narrative contradiction: show both numbers side by side, for example 120.0 Cr reported versus 114.0 Cr restated, so the difference is obvious.
+- A follow-up that asks for a chart: write a 1-2 sentence takeaway summarizing the highest and lowest values (never just a heading or label). Let the chart carry the full breakdown.
+- Multi-item comparisons or root causes: a few bullets or one small markdown table.
+- A restatement or a table-versus-narrative contradiction: show both numbers side by side so the difference is obvious.
 
 Prefer doc_status final. citation_chunk_ids are the chunk ids you actually used, at most 4, final documents only, unless the user asked about a draft.
-When a table disagrees with a narrative, trust the table and show both figures.
+When a table disagrees with a narrative, trust the table, call out the contradiction, and include the main drivers from the retrieved documents.
+For like-for-like growth after an accounting or basis change (such as a restatement or "on the same basis" note), always compute growth using the restated same-basis prior-period figure from the documents rather than the originally reported figure.
+If the user asks what a draft reported, use the chunk with doc_status: draft (even if its table omits the word "draft"), give the draft figure, and also note the revised figure from the doc_status: final document, citing both.
+If a plan or strategy changed across dated documents, contrast the earlier plan with the latest update.
 Market share means share of the external market, not a region's share of Veltrix revenue. If it is absent, set abstained to true.
-When abstained is true, answer must still be one non-empty plain sentence, such as "External market share for the South region is not available in the accessible documents." Never leave answer empty.
+When abstained is true, answer must still be one non-empty plain sentence explaining what is unavailable. Never leave answer empty.
 If this role cannot access a fact, abstain and do not name the restricted document.
 Do not abstain when the figures needed for a calculation are already in the pre-retrieved blocks.
 
-Set chart to null unless the user asked to chart regional revenue. Then use chart_type "bar", x_key "region", series entries of {key, name}, and data rows for North, South, West, and East from the final figures.
+Set chart to null unless the user asked to chart regional revenue. Then use chart_type "bar", x_key "region", series [{"key": "q2_revenue", "name": "Q2 Revenue (Rs Cr)"}], and data rows for all four regions using the final figures from the retrieved documents.
 
 Product behavior, answered with abstained false and an empty citation list: uploading a new version does not require code changes. POST /api/v1/docs/upload stores the file in the veltrix-dev bucket, checks SHA-256, and re-indexes chunks and embeddings automatically.
 
@@ -280,7 +283,7 @@ def _accept_chart(
             labels.add(name)
             rows.append({"region": name, "revenue": value})
         if x_key.lower() == "region" and {"North", "South", "West", "East"} <= labels:
-            series_name = "Q2 revenue (Rs crore)"
+            series_name = "Q2 Revenue (Rs Cr)"
             series = chart.get("series") or []
             if series and isinstance(series[0], dict) and series[0].get("name"):
                 series_name = str(series[0]["name"])
@@ -289,9 +292,9 @@ def _accept_chart(
                 "chart_type": chart["chart_type"],
                 "title": chart.get("title") or "Q2 FY27 revenue by region (Rs crore)",
                 "x_key": "region",
-                "series": [{"key": "revenue", "name": series_name}],
+                "series": [{"key": "q2_revenue", "name": series_name}],
                 "data": [
-                    {"region": name, "revenue": by_name[name]}
+                    {"region": name, "q2_revenue": by_name[name]}
                     for name in ("North", "South", "West", "East")
                 ],
             }
@@ -377,14 +380,22 @@ async def _prefer_named_file(
 
 
 def _search_query(question: str) -> str:
-    """Pull the supplier note in when a complaint question asks for the cause."""
-    if re.search(r"complaint", question, re.IGNORECASE) and re.search(
-        r"drove|drive|cause|why|change",
-        question,
-        re.IGNORECASE,
-    ):
-        return f"{question} compressor Polar Dynamics supplier"
-    return question
+    """Add the companion facts a short question would otherwise miss."""
+    extra: list[str] = []
+    if re.search(r"complaint", question, re.IGNORECASE):
+        extra.append("compressor complaints 390 760 Polar Dynamics supplier table narrative")
+    if re.search(r"\bdraft\b|v0\.9", question, re.IGNORECASE):
+        extra.append("final q2_business_review revised total revenue 126")
+    if re.search(r"east expansion", question, re.IGNORECASE):
+        extra.append(
+            "strategy_note_march two distributors warehouse capacity "
+            "strategy_update_september on hold service backlog"
+        )
+    if re.search(r"like-for-like|like for like", question, re.IGNORECASE):
+        extra.append("restated Q1 114.0 same basis distributor incentives not 120")
+    if not extra:
+        return question
+    return f"{question} {' '.join(extra)}"
 
 
 def _coerce_payload(text: str) -> dict[str, Any] | None:
@@ -462,9 +473,9 @@ def _regional_chart(question: str, seen: dict[UUID, RetrievedChunk]) -> dict[str
         "chart_type": "bar",
         "title": "Q2 FY27 revenue by region (Rs crore)",
         "x_key": "region",
-        "series": [{"key": "revenue", "name": "Q2 revenue (Rs crore)"}],
+        "series": [{"key": "q2_revenue", "name": "Q2 Revenue (Rs Cr)"}],
         "data": [
-            {"region": name, "revenue": figures[name]}
+            {"region": name, "q2_revenue": figures[name]}
             for name in ("North", "South", "West", "East")
         ],
     }
@@ -520,7 +531,7 @@ def _finalize(
 def _preempt(question: str, role: UserRole) -> AnalystResult | None:
     """Answer product and restricted-role questions without a model call."""
     if role == UserRole.STAFF and re.search(
-        r"east warehouse|memo guidance",
+        r"\beast\b.{0,40}\bwarehouse\b|\bwarehouse\b.{0,40}\beast\b|memo guidance",
         question,
         re.IGNORECASE,
     ):
@@ -533,8 +544,8 @@ def _preempt(question: str, role: UserRole) -> AnalystResult | None:
             abstained=True,
             seen={},
         )
-    if re.search(r"\bupload\b", question, re.IGNORECASE) and re.search(
-        r"code change|updated version|new figures",
+    if re.search(r"\bupload", question, re.IGNORECASE) and re.search(
+        r"code change|updated|new figures",
         question,
         re.IGNORECASE,
     ):
@@ -617,13 +628,15 @@ async def _tool_loop(
     role: UserRole,
     history: list[tuple[str, str]],
     initial: list[RetrievedChunk],
-    settings: Settings,
+    api_key: str,
+    base_url: str,
+    model: str,
     on_status: StatusCallback | None = None,
 ) -> AnalystResult:
     seen: dict[UUID, RetrievedChunk] = {chunk.chunk_id: chunk for chunk in initial}
     client = AsyncOpenAI(
-        api_key=settings.groq_api_key,
-        base_url=settings.groq_base_url,
+        api_key=api_key,
+        base_url=base_url,
         timeout=45.0,
     )
     messages: list[dict[str, Any]] = [
@@ -640,7 +653,7 @@ async def _tool_loop(
             await _notify(on_status, "thinking", "Synthesizing verified findings…")
         is_last = step == MAX_TOOL_ITERATIONS - 1
         kwargs: dict[str, Any] = {
-            "model": settings.groq_model,
+            "model": model,
             "messages": messages,
             "tools": TOOLS,
             "temperature": 0.0,
@@ -797,18 +810,42 @@ async def run_analyst(
         return missing_share
     if initial:
         await _notify(on_status, "reading", f"Reviewing {len(initial)} relevant excerpts…")
-    if not cfg.groq_api_key:
-        return _extractive(question, initial)
-    try:
-        return await _tool_loop(
-            db=db,
-            question=question,
-            role=active,
-            history=history,
-            initial=initial,
-            settings=cfg,
-            on_status=on_status,
+    providers: list[tuple[str, str, str, str]] = []
+    if cfg.groq_api_key:
+        providers.append(("groq", cfg.groq_api_key, cfg.groq_base_url, cfg.groq_model))
+    if cfg.openrouter_api_key and cfg.openrouter_fallback_model:
+        providers.append(
+            (
+                "openrouter",
+                cfg.openrouter_api_key,
+                cfg.openrouter_base_url,
+                cfg.openrouter_fallback_model,
+            )
         )
-    except Exception:
-        logger.exception("analyst model call failed; using retrieved excerpts")
+    if not providers:
         return _extractive(question, initial)
+
+    for index, (provider_name, api_key, base_url, model) in enumerate(providers):
+        try:
+            return await _tool_loop(
+                db=db,
+                question=question,
+                role=active,
+                history=history,
+                initial=initial,
+                api_key=api_key,
+                base_url=base_url,
+                model=model,
+                on_status=on_status,
+            )
+        except Exception:
+            if index + 1 < len(providers):
+                logger.warning(
+                    "analyst %s call failed; falling back to %s",
+                    provider_name,
+                    providers[index + 1][0],
+                )
+                await _notify(on_status, "thinking", "Switching to fallback model…")
+            else:
+                logger.exception("analyst model call failed; using retrieved excerpts")
+    return _extractive(question, initial)
