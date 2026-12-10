@@ -1,4 +1,4 @@
-import apiClient, { type AppRole } from './client'
+import apiClient, { getAccessToken, type AppRole } from './client'
 
 export type Citation = {
   chunk_id: string
@@ -129,6 +129,80 @@ export async function askAnalyst(
     role,
   })
   return data
+}
+
+export async function askAnalystStream(
+  sessionId: string,
+  question: string,
+  role: AppRole,
+  handlers: {
+    onStatus?: (step: string, label: string) => void
+    onDelta?: (text: string) => void
+  },
+): Promise<AskResponse> {
+  const base = (apiClient.defaults.baseURL || '').replace(/\/$/, '')
+  const token = getAccessToken()
+  const res = await fetch(`${base}/api/v1/chat/ask/stream`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    credentials: 'include',
+    body: JSON.stringify({
+      session_id: sessionId,
+      question,
+      role,
+    }),
+  })
+  if (!res.ok || !res.body) {
+    let detail = `Request failed (${res.status})`
+    try {
+      const err = (await res.json()) as { detail?: string }
+      if (err?.detail) detail = err.detail
+    } catch {
+      // ignore non-json error bodies
+    }
+    throw new Error(detail)
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let finalResponse: AskResponse | null = null
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const frames = buffer.split('\n\n')
+    buffer = frames.pop() ?? ''
+
+    for (const frame of frames) {
+      let eventName = 'message'
+      const dataLines: string[] = []
+      for (const line of frame.split('\n')) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim()
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+      }
+      if (dataLines.length === 0) continue
+      const payload = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+      if (eventName === 'status') {
+        handlers.onStatus?.(String(payload.step ?? ''), String(payload.label ?? ''))
+      } else if (eventName === 'delta') {
+        handlers.onDelta?.(String(payload.text ?? ''))
+      } else if (eventName === 'done') {
+        finalResponse = payload as unknown as AskResponse
+      } else if (eventName === 'error') {
+        throw new Error(String(payload.detail ?? 'The analyst could not answer that'))
+      }
+    }
+  }
+
+  if (!finalResponse) {
+    throw new Error('Stream ended before a final answer was received')
+  }
+  return finalResponse
 }
 
 export async function exportChatSession(sessionId: string): Promise<Blob> {

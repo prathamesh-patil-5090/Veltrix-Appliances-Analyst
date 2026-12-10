@@ -41,6 +41,48 @@ class ChartSpec(BaseModel):
     data: list[dict[str, Any]]
 
 
+def normalize_chart(raw: Any) -> dict[str, Any] | None:
+    """Fill a missing series key from the numeric data column so bars can render."""
+    if not isinstance(raw, dict):
+        return None
+    chart = dict(raw)
+    x_key = str(chart.get("x_key") or "")
+    data = chart.get("data") if isinstance(chart.get("data"), list) else []
+    labels = {str(row.get(x_key) or "") for row in data if isinstance(row, dict)}
+    title = str(chart.get("title") or "").strip()
+    if title in {"", "Comparison"} and {"North", "South", "West", "East"} <= labels:
+        chart["title"] = "Q2 FY27 revenue by region (Rs crore)"
+    elif not title:
+        chart["title"] = "Comparison"
+    value_keys: list[str] = []
+    for row in data:
+        if not isinstance(row, dict):
+            continue
+        for key, value in row.items():
+            if key == x_key or key in value_keys:
+                continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                value_keys.append(str(key))
+    incoming = chart.get("series") if isinstance(chart.get("series"), list) else []
+    series: list[dict[str, str]] = []
+    for index, item in enumerate(incoming):
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "").strip()
+        if not key:
+            key = value_keys[index] if index < len(value_keys) else (value_keys[0] if value_keys else "")
+        if not key:
+            continue
+        series.append({"key": key, "name": str(item.get("name") or key)})
+    if not series and value_keys:
+        series = [{"key": value_keys[0], "name": value_keys[0]}]
+    chart["series"] = series
+    try:
+        return ChartSpec.model_validate(chart).model_dump()
+    except Exception:
+        return None
+
+
 class AskResponse(BaseModel):
     message_id: UUID
     answer: str

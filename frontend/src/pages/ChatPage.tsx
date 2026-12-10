@@ -2,7 +2,7 @@ import { Download, Loader2, MessageSquare, PanelLeft } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
-  askAnalyst,
+  askAnalystStream,
   createChatSession,
   deleteChatSession,
   editChatQuestion,
@@ -16,7 +16,8 @@ import {
 } from '../api/chat'
 import { getErrorMessage } from '../api/errors'
 import { ChatComposer } from '../components/chat/ChatComposer'
-import { AssistantMessage, UserMessage } from '../components/chat/ChatMessageBubble'
+import { ANALYST_NAME, AnalystAvatar } from '../components/chat/AnalystIdentity'
+import { AssistantMessage, MarkdownBody, UserMessage } from '../components/chat/ChatMessageBubble'
 import { ChatSessionsPanel } from '../components/chat/ChatSessionsPanel'
 import { RoleBadge } from '../components/common/RoleBadge'
 import { useRole } from '../context/RoleContext'
@@ -56,6 +57,9 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState(false)
+  const [thinking, setThinking] = useState(false)
+  const [statusLabel, setStatusLabel] = useState('Searching company documents…')
+  const [streamingText, setStreamingText] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
   const previousRole = useRef(activeRole)
@@ -148,10 +152,25 @@ export default function ChatPage() {
       },
     ])
     setPending(true)
+    setThinking(true)
+    setStatusLabel('Searching company documents…')
+    setStreamingText('')
     try {
       const id = await ensureSession()
-      const result = await askAnalyst(id, text, activeRole)
+      const result = await askAnalystStream(id, text, activeRole, {
+        onStatus: (_step, label) => {
+          if (label) setStatusLabel(label)
+        },
+        onDelta: (chunk) => {
+          setStreamingText((prev) => prev + chunk)
+          if (scroller.current) {
+            scroller.current.scrollTop = scroller.current.scrollHeight
+          }
+        },
+      })
       if (!sessionId) setTitle(text.slice(0, 80))
+      setThinking(false)
+      setStreamingText('')
       setMessages((prev) => [
         ...prev.filter((item) => item.id !== `local-${now}`),
         {
@@ -185,6 +204,8 @@ export default function ChatPage() {
       setError(getErrorMessage(err, 'The analyst could not answer that'))
     } finally {
       setPending(false)
+      setThinking(false)
+      setStreamingText('')
     }
   }
 
@@ -288,7 +309,7 @@ export default function ChatPage() {
                   Chat
                 </span>
               </div>
-              <p className="truncate text-[12px] text-slate-400">Ask your knowledge base</p>
+              <p className="truncate text-[12px] text-slate-400">Ask {ANALYST_NAME}</p>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -348,11 +369,23 @@ export default function ChatPage() {
                 />
               ),
             )}
-            {pending && (
-              <p className="flex items-center gap-2 text-sm text-slate-500">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Searching documents & verifying figures...
-              </p>
+            {thinking && (
+              <div className="flex items-start gap-3">
+                <AnalystAvatar />
+                <div className="min-w-0 flex-1">
+                  <p className="flex h-8 items-center gap-2 text-[13px] font-semibold text-slate-900">
+                    {ANALYST_NAME}
+                    <span className="text-[11px] font-normal text-slate-400">Analyst</span>
+                  </p>
+                  {!streamingText && (
+                    <p className="flex items-center gap-2 text-[13px] leading-5 text-slate-500">
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" />
+                      {statusLabel}
+                    </p>
+                  )}
+                  {streamingText ? <MarkdownBody content={streamingText} cursor /> : null}
+                </div>
+              </div>
             )}
           </div>
         </div>

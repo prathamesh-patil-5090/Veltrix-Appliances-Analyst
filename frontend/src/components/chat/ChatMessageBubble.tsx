@@ -1,11 +1,65 @@
-import { Check, Copy, Pencil, RefreshCw, Sparkles } from 'lucide-react'
+import { Check, Copy, Pencil, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
+import type { Components } from 'react-markdown'
+
 import type { ChatMessage } from '../../api/chat'
+import { ANALYST_NAME, AnalystAvatar } from './AnalystIdentity'
 import { CitationBadge } from './CitationBadge'
 import { InlineChart } from './InlineChart'
+
+const ABSTAIN_TEXT = 'This information is not available in the accessible documents.'
+
+export function presentAnswer(content: string): { text: string; abstained: boolean } {
+  const trimmed = content.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')
+  if (trimmed.startsWith('{') && trimmed.includes('"abstained"')) {
+    try {
+      const data = JSON.parse(trimmed) as { answer?: string; abstained?: boolean }
+      if ('abstained' in data || 'answer' in data) {
+        const answer = String(data.answer ?? '').trim()
+        if (data.abstained || !answer) return { text: ABSTAIN_TEXT, abstained: true }
+        return { text: answer, abstained: false }
+      }
+    } catch {
+      // Leave non-JSON prose unchanged.
+    }
+  }
+  return { text: content, abstained: false }
+}
+
+export function formatLatency(ms: number): string {
+  const seconds = ms >= 50 ? ms / 1000 : ms
+  return `${seconds.toFixed(1)}s`
+}
+
+const markdownComponents: Components = {
+  table: ({ children }) => (
+    <div className="my-3 overflow-x-auto">
+      <table className="w-full border-collapse text-[13px] leading-5">{children}</table>
+    </div>
+  ),
+  th: ({ children }) => (
+    <th className="border border-slate-200 bg-slate-50 px-3 py-1.5 text-left font-semibold text-slate-700">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => (
+    <td className="border border-slate-200 px-3 py-1.5 align-top text-slate-800">{children}</td>
+  ),
+}
+
+export function MarkdownBody({ content, cursor = false }: { content: string; cursor?: boolean }) {
+  return (
+    <div className="max-w-none text-[15px] leading-7 text-slate-800 [&_code]:rounded [&_code]:bg-slate-100 [&_code]:px-1 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:bg-slate-100 [&_pre]:p-3 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+        {content}
+      </ReactMarkdown>
+      {cursor && <span className="inline-block h-4 w-1.5 animate-pulse rounded-sm bg-slate-400 align-middle" />}
+    </div>
+  )
+}
 
 export function UserMessage({
   message,
@@ -59,7 +113,7 @@ export function UserMessage({
 
   return (
     <div className="group flex justify-end">
-      <div className="flex max-w-[min(100%,42rem)] items-start gap-2">
+      <div className="flex max-w-[min(100%,42rem)] items-center gap-2">
         <button
           type="button"
           title="Edit"
@@ -68,7 +122,7 @@ export function UserMessage({
             setDraft(message.content)
             setEditing(true)
           }}
-          className="mt-1 rounded-lg p-1.5 text-slate-400 opacity-0 group-hover:opacity-100 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
         >
           <Pencil className="h-3.5 w-3.5" />
         </button>
@@ -90,6 +144,8 @@ export function AssistantMessage({
   onRegenerate: (messageId: string) => void
 }) {
   const [copied, setCopied] = useState(false)
+  const shown = presentAnswer(message.content)
+  const abstained = message.abstained || shown.abstained
 
   async function copy() {
     await navigator.clipboard.writeText(message.content)
@@ -98,25 +154,24 @@ export function AssistantMessage({
   }
 
   return (
-    <div className="group flex gap-3">
-      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-white">
-        <Sparkles className="h-4 w-4" aria-hidden />
-      </div>
-      <div className="min-w-0 flex-1 pt-0.5">
-        <div className="mb-1 flex flex-wrap items-center gap-2">
-          <span className="text-[13px] font-semibold text-slate-900">Analyst</span>
-          {message.abstained && (
+    <div className="group flex items-start gap-3">
+      <AnalystAvatar />
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 flex h-8 flex-wrap items-center gap-2">
+          <span className="text-[13px] font-semibold text-slate-900">{ANALYST_NAME}</span>
+          <span className="text-[11px] text-slate-400">Analyst</span>
+          {abstained && (
             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
               Insufficient data
             </span>
           )}
           {message.latency_ms != null && (
-            <span className="text-[11px] text-slate-400">{(message.latency_ms / 1000).toFixed(1)}s</span>
+            <span className="text-[11px] tabular-nums text-slate-400" title="Response time">
+              {formatLatency(message.latency_ms)}
+            </span>
           )}
         </div>
-        <div className="max-w-none text-[15px] leading-7 text-slate-800 [&_code]:rounded [&_code]:bg-slate-100 [&_code]:px-1 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:bg-slate-100 [&_pre]:p-3 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
-        </div>
+        <MarkdownBody content={shown.text} />
         {message.chart && <InlineChart chart={message.chart} />}
         {message.citations.length > 0 && (
           <div className="mt-3 space-y-2">

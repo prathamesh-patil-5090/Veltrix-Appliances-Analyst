@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import io
+import json
+import re
 from datetime import UTC, datetime
 from math import ceil
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
@@ -21,6 +25,7 @@ from app.schemas.chat import (
     AskResponse,
     ChartSpec,
     CitationOut,
+    normalize_chart,
     CreateSessionRequest,
     EditQuestionRequest,
     MessageOut,
@@ -61,12 +66,10 @@ def _citation_out(row: MessageCitation) -> CitationOut:
 
 
 def _chart_out(payload: dict | None) -> ChartSpec | None:
-    if not payload:
+    normalized = normalize_chart(payload)
+    if normalized is None:
         return None
-    try:
-        return ChartSpec.model_validate(payload)
-    except Exception:
-        return None
+    return ChartSpec.model_validate(normalized)
 
 
 def _session_response(session: ChatSession) -> SessionResponse:
@@ -278,6 +281,141 @@ async def ask(
         chart=_chart_out(assistant.chart_payload),
         abstained=assistant.abstained,
         latency_ms=latency_ms,
+    )
+
+
+def _sse_event(event: str, payload: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+
+
+def _chunk_answer_for_stream(text: str, words_per_chunk: int = 3) -> list[str]:
+    """Split markdown answer into small word-preserving pieces for smooth SSE playback."""
+    parts = re.findall(r"\S+\s*", text)
+    if not parts:
+        return [text] if text else []
+    return [
+        "".join(parts[i : i + words_per_chunk])
+        for i in range(0, len(parts), words_per_chunk)
+    ]
+
+
+@router.post("/ask/stream")
+@limiter.limit(get_settings().rate_limit_chat)
+async def ask_stream(
+    request: Request,
+    response: Response,
+    db: DbSession,
+    current_user: CurrentUser,
+    body: AskRequest,
+) -> StreamingResponse:
+    role = _resolve_role(current_user, body.role)
+    session = await _owned_session(db, current_user, body.session_id)
+    if session.active_role != role:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Session role does not match the requested role",
+        )
+
+    prior = sorted(session.messages, key=lambda item: item.turn_index)
+    history = [(str(item.sender_role), item.content) for item in prior]
+    next_index = (prior[-1].turn_index + 1) if prior else 0
+    question_text = body.question.strip()
+
+    async def event_generator():
+        queue: asyncio.Queue[tuple[str, dict] | None] = asyncio.Queue()
+
+        async def emit_status(step: str, label: str) -> None:
+            await queue.put(("status", {"step": step, "label": label}))
+
+        user_message = ChatMessage(
+            session_id=session.id,
+            turn_index=next_index,
+            sender_role=SenderRole.USER,
+            content=question_text,
+        )
+        db.add(user_message)
+        await db.flush()
+
+        started = datetime.now(UTC)
+
+        async def _run():
+            try:
+                return await run_analyst(
+                    db=db,
+                    question=question_text,
+                    role=role,
+                    history=history,
+                    on_status=emit_status,
+                )
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(_run())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                ev, data = item
+                yield _sse_event(ev, data)
+
+            result = await task
+            latency_ms = int((datetime.now(UTC) - started).total_seconds() * 1000)
+
+            assistant = ChatMessage(
+                session_id=session.id,
+                turn_index=next_index + 1,
+                sender_role=SenderRole.ASSISTANT,
+                content=result.answer,
+                latency_ms=latency_ms,
+                abstained=result.abstained,
+                chart_payload=result.chart,
+            )
+            db.add(assistant)
+            await db.flush()
+            for citation in result.citations:
+                db.add(
+                    MessageCitation(
+                        message_id=assistant.id,
+                        chunk_id=UUID(citation.chunk_id),
+                        document_filename=citation.filename,
+                        section_label=citation.section_label or "",
+                        doc_status=citation.doc_status,
+                        snippet=citation.snippet,
+                    )
+                )
+            if not session.session_name:
+                session.session_name = _title_from_question(question_text)
+            session.last_active_at = datetime.now(UTC)
+            await db.commit()
+            await db.refresh(assistant)
+
+            for piece in _chunk_answer_for_stream(result.answer):
+                yield _sse_event("delta", {"text": piece})
+                await asyncio.sleep(0.018)
+
+            done_payload = AskResponse(
+                message_id=assistant.id,
+                answer=assistant.content,
+                citations=result.citations,
+                chart=_chart_out(assistant.chart_payload),
+                abstained=assistant.abstained,
+                latency_ms=latency_ms,
+            ).model_dump(mode="json")
+            yield _sse_event("done", done_payload)
+        except Exception as exc:
+            if not task.done():
+                task.cancel()
+            yield _sse_event("error", {"detail": str(exc) or "The analyst could not answer that"})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

@@ -8,10 +8,19 @@ from openpyxl import load_workbook
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.schemas.chat import normalize_chart
 from app.models.document import Document, DocumentChunk
-from app.models.enums import DocAccessLevel, DocStatus
+from app.models.enums import DocAccessLevel, DocStatus, UserRole
 from app.models.user import User
-from app.services.analyst_agent import calculate, verify_citations
+from app.services.analyst_agent import (
+    _finalize,
+    _market_share_abstain,
+    _markdown_table,
+    _polish_answer,
+    _preempt,
+    calculate,
+    verify_citations,
+)
 from app.services.embeddings import EmbeddingResult, _deterministic_embedding
 from app.services.retrieval import RetrievedChunk
 
@@ -79,6 +88,87 @@ def test_calculate_allows_arithmetic_and_rejects_calls() -> None:
         calculate("__import__('os').system('echo hi')")
     with pytest.raises(ValueError):
         calculate("revenue + 1")
+
+
+def test_chart_without_series_key_uses_the_numeric_column() -> None:
+    chart = normalize_chart(
+        {
+            "chart_type": "bar",
+            "title": "Q2 FY27 Regional Revenue",
+            "x_key": "region",
+            "series": [{"name": "Revenue (Rs crore)"}],
+            "data": [
+                {"region": "North", "revenue": 40},
+                {"region": "South", "revenue": 44},
+                {"region": "West", "revenue": 31},
+                {"region": "East", "revenue": 11},
+            ],
+        }
+    )
+    assert chart is not None
+    assert chart["series"] == [{"key": "revenue", "name": "Revenue (Rs crore)"}]
+    untitled = dict(chart)
+    untitled["title"] = "Comparison"
+    repaired = normalize_chart(untitled)
+    assert repaired is not None
+    assert repaired["title"] == "Q2 FY27 revenue by region (Rs crore)"
+
+
+def test_answer_polish_strips_sources_and_raw_tool_json() -> None:
+    leaked = (
+        "South had the highest Q2 revenue.\n\n"
+        "Sources:\n"
+        "- Final review 【7dc7e2c1-a49e-4991-908d-3efe872616de】\n\n"
+        "Answer:\n"
+        "South grew about 20.6%."
+    )
+    polished = _polish_answer(leaked)
+    assert "7dc7e2c1" not in polished
+    assert "Sources" not in polished
+    assert "South grew about 20.6%." in polished
+
+    table = _markdown_table("Region | Q2 FY27\nNorth | 40.0\nSouth | 44.0")
+    assert table is not None
+    assert table.splitlines()[1] == "| --- | --- |"
+
+    result = _finalize(
+        question="What is Veltrix's market share?",
+        answer='{"abstained": true, "answer": "", "chart": null, "citation_chunk_ids": []}',
+        citations=[],
+        chart=None,
+        abstained=False,
+        seen={},
+    )
+    assert result.abstained is True
+    assert result.citations == []
+    assert not result.answer.startswith("{")
+    assert "\\frac" not in _polish_answer(r"Growth = $\frac{44.0}{36.5}$")
+
+    share = _market_share_abstain("What is Veltrix's market share in the South region?", [])
+    assert share is not None and share.abstained is True
+    assert "not market share" in share.answer
+
+    staff_east = _preempt("What is the strategic plan for the East warehouse?", UserRole.STAFF)
+    assert staff_east is not None and staff_east.abstained is True
+    assert "leadership_memo" not in staff_east.answer
+
+    coolcore = _finalize(
+        question="According to supplier_proposal_coolcore.pdf, what failure reduction is claimed?",
+        answer="CoolCore claims a 40% reduction in field failures.",
+        citations=[],
+        chart=None,
+        abstained=False,
+        seen={},
+    )
+    assert coolcore.abstained is False
+    assert "unverified" in coolcore.answer
+
+    upload = _preempt(
+        "If I upload an updated version of a document with new figures, does it require code changes?",
+        UserRole.STAFF,
+    )
+    assert upload is not None and upload.abstained is False
+    assert "veltrix-dev" in upload.answer and upload.citations == []
 
 
 def test_verify_citations_drops_unknown_ids() -> None:

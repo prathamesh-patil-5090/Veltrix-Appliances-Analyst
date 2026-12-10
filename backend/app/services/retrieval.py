@@ -21,6 +21,7 @@ from app.models.enums import DocAccessLevel, UserRole
 from app.services.embeddings import embed_texts
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+_FIXTURE_RE = re.compile(r"(^|[_\-.])test([_\-.]|$)|test fixture", re.IGNORECASE)
 _STOP = frozenset(
     {
         "a",
@@ -52,6 +53,7 @@ _STOP = frozenset(
 )
 RRF_K = 60
 CANDIDATE_CAP = 400
+VECTOR_MIN_SCORE = 0.16
 
 
 @dataclass
@@ -92,12 +94,23 @@ def _rrf(rank_lists: list[list[UUID]]) -> dict[UUID, float]:
     return scores
 
 
+def _searchable_text(row: DocumentChunk) -> str:
+    doc = row.document
+    parts = [
+        doc.filename if doc else "",
+        row.section_label or "",
+        str(doc.doc_status) if doc else "",
+        row.content,
+    ]
+    return " ".join(part for part in parts if part)
+
+
 async def hybrid_search(
     db: AsyncSession,
     query: str,
     role: UserRole | str,
     *,
-    top_k: int = 6,
+    top_k: int = 5,
 ) -> list[RetrievedChunk]:
     """Search only chunks the role is allowed to read."""
     stmt = (
@@ -111,12 +124,19 @@ async def hybrid_search(
         stmt = stmt.where(Document.access_level == DocAccessLevel.STAFF)
 
     rows = (await db.execute(stmt)).scalars().all()
+    if "test" not in set(_tokens(query)):
+        rows = [
+            row
+            for row in rows
+            if not _FIXTURE_RE.search(row.document.filename if row.document else "")
+            and not _FIXTURE_RE.search(row.section_label or "")
+        ]
     if not rows:
         return []
 
     query_tokens = _tokens(query)
     query_set = set(query_tokens)
-    corpus = [_tokens(row.content) for row in rows]
+    corpus = [_tokens(_searchable_text(row)) for row in rows]
     bm25_ranked: list[UUID] = []
     if query_tokens and any(corpus):
         # BM25Okapi requires a non-empty token list per document.
@@ -136,13 +156,13 @@ async def hybrid_search(
     embedded = await embed_texts([query])
     query_vec = embedded.vectors[0] if embedded.vectors else None
     vector_pairs = [
-        (row.id, _cosine(query_vec, list(row.embedding) if row.embedding else None))
+        (row.id, _cosine(query_vec, list(row.embedding) if row.embedding is not None else None))
         for row in rows
     ]
     vector_ranked = [
         chunk_id
         for chunk_id, score in sorted(vector_pairs, key=lambda item: item[1], reverse=True)
-        if score >= 0.32
+        if score >= VECTOR_MIN_SCORE
     ][:40]
 
     fused = _rrf([bm25_ranked, vector_ranked])
@@ -150,7 +170,25 @@ async def hybrid_search(
         return []
 
     by_id = {row.id: row for row in rows}
-    ordered = sorted(fused.items(), key=lambda item: item[1], reverse=True)[:top_k]
+
+    def _rank(item: tuple[UUID, float]) -> float:
+        chunk_id, score = item
+        doc = by_id[chunk_id].document
+        status = str(doc.doc_status) if doc else ""
+        return score + (0.004 if status == "final" else 0.0) # Nudge final documents ahead of a draft when the fused scores are close.
+
+
+    ranked = sorted(fused.items(), key=_rank, reverse=True)
+    allow_draft = bool(re.search(r"\bdraft\b|v0\.9|superseded", query, re.IGNORECASE))
+    if not allow_draft:
+        finals = [
+            item
+            for item in ranked
+            if str(by_id[item[0]].document.doc_status) == "final"
+        ]
+        if len(finals) >= min(3, top_k):
+            ranked = finals
+    ordered = ranked[:top_k]
     found: list[RetrievedChunk] = []
     for chunk_id, score in ordered:
         row = by_id[chunk_id]

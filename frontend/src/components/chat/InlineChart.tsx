@@ -15,7 +15,18 @@ import type { ChartSpec } from '../../api/chat'
 
 const COLORS = ['#4f46e5', '#0f766e', '#b45309', '#be123c']
 
+function seriesKey(chart: ChartSpec, series: ChartSpec['series'][number], index: number): string {
+  if (series.key) return series.key
+  const numeric = Object.keys(chart.data[0] ?? {}).filter(
+    (key) => key !== chart.x_key && typeof chart.data[0]?.[key] === 'number',
+  )
+  return numeric[index] ?? numeric[0] ?? ''
+}
+
 export function InlineChart({ chart }: { chart: ChartSpec }) {
+  const series = chart.series
+    .map((item, index) => ({ ...item, key: seriesKey(chart, item, index) }))
+    .filter((item) => item.key)
   const axes = (
     <>
       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -33,12 +44,12 @@ export function InlineChart({ chart }: { chart: ChartSpec }) {
           {chart.chart_type === 'line' ? (
             <LineChart data={chart.data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
               {axes}
-              {chart.series.map((series, index) => (
+              {series.map((item, index) => (
                 <Line
-                  key={series.key}
+                  key={item.key}
                   type="monotone"
-                  dataKey={series.key}
-                  name={series.name || series.key}
+                  dataKey={item.key}
+                  name={item.name || item.key}
                   stroke={COLORS[index % COLORS.length]}
                   strokeWidth={2}
                   dot={false}
@@ -48,11 +59,11 @@ export function InlineChart({ chart }: { chart: ChartSpec }) {
           ) : (
             <BarChart data={chart.data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
               {axes}
-              {chart.series.map((series, index) => (
+              {series.map((item, index) => (
                 <Bar
-                  key={series.key}
-                  dataKey={series.key}
-                  name={series.name || series.key}
+                  key={item.key}
+                  dataKey={item.key}
+                  name={item.name || item.key}
                   fill={COLORS[index % COLORS.length]}
                   radius={[4, 4, 0, 0]}
                 />
