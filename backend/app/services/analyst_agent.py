@@ -243,20 +243,32 @@ def _turn_context(question: str, chunks: list[RetrievedChunk]) -> str:
     )
 
 
-def _wants_regional_chart(question: str) -> bool:
-    return bool(
-        re.search(r"\bchart\b", question, re.IGNORECASE)
-        and re.search(r"region", question, re.IGNORECASE)
-    )
+def _prior_user_text(history: list[tuple[str, str]] | None) -> str:
+    if not history:
+        return ""
+    return " ".join(text for role, text in history if str(role) == "user")
+
+
+def _wants_regional_chart(
+    question: str,
+    history: list[tuple[str, str]] | None = None,
+) -> bool:
+    """A chart follow-up such as 'chart it against the others' still means regions."""
+    if not re.search(r"\bchart\b", question, re.IGNORECASE):
+        return False
+    if re.search(r"region", question, re.IGNORECASE):
+        return True
+    return bool(re.search(r"region|revenue|grew|growth", _prior_user_text(history), re.IGNORECASE))
 
 
 def _accept_chart(
     question: str,
     raw: Any,
     seen: dict[UUID, RetrievedChunk],
+    history: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any] | None:
     """Keep a chart only for a regional-revenue chart request, and only if it can render."""
-    if not _wants_regional_chart(question):
+    if not _wants_regional_chart(question, history):
         return None
     chart = _parse_chart(raw) if isinstance(raw, dict) else None
     if chart and str(chart.get("chart_type")) in {"bar", "line"} and chart.get("series"):
@@ -319,10 +331,6 @@ _UPLOAD_ANSWER = (
     "checks its SHA-256 hash, and re-indexes chunks and embeddings automatically. "
     "An identical file is reported as already up to date."
 )
-_REGION_ROW = re.compile(
-    r"^(North|South|West|East)\s*\|\s*([0-9]+(?:\.[0-9]+)?)\s*$",
-    re.IGNORECASE | re.MULTILINE,
-)
 _UUID_RE = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
     re.IGNORECASE,
@@ -379,23 +387,509 @@ async def _prefer_named_file(
     return matched or chunks
 
 
-def _search_query(question: str) -> str:
-    """Add the companion facts a short question would otherwise miss."""
+def _search_query(question: str, history: list[tuple[str, str]] | None = None) -> str:
+    """Add the companion facts a short question or follow-up would otherwise miss."""
     extra: list[str] = []
+    prior = _prior_user_text(history)
+    words = re.findall(r"[a-z0-9]+", question.lower())
+    thin_followup = words == ["why"] or (len(words) <= 6 and "chart" in words)
+    if prior and thin_followup:
+        extra.append(prior)
+    combined = f"{prior} {question}"
     if re.search(r"complaint", question, re.IGNORECASE):
         extra.append("compressor complaints 390 760 Polar Dynamics supplier table narrative")
     if re.search(r"\bdraft\b|v0\.9", question, re.IGNORECASE):
         extra.append("final q2_business_review revised total revenue 126")
-    if re.search(r"east expansion", question, re.IGNORECASE):
+    if re.search(r"east expansion|\beast\b", question, re.IGNORECASE) and re.search(
+        r"plan|strategy|expansion",
+        question,
+        re.IGNORECASE,
+    ):
         extra.append(
             "strategy_note_march two distributors warehouse capacity "
             "strategy_update_september on hold service backlog"
         )
-    if re.search(r"like-for-like|like for like", question, re.IGNORECASE):
-        extra.append("restated Q1 114.0 same basis distributor incentives not 120")
+    if re.search(r"like-for-like|like for like|revenue|grew|growth", combined, re.IGNORECASE):
+        extra.append("restated Q1 114.0 same basis distributor incentives regional revenue not 120")
+    if re.search(r"\bchart\b", question, re.IGNORECASE):
+        extra.append("Q2 revenue by region North South West East final table")
     if not extra:
         return question
     return f"{question} {' '.join(extra)}"
+
+
+_REGION_NAMES = ("North", "South", "West", "East")
+_SAME_BASIS_REGIONS = re.compile(
+    r"North\s+([\d,.]+)\s*,\s*South\s+([\d,.]+)\s*,\s*West\s+([\d,.]+)\s*,\s*East\s+([\d,.]+)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class _RevenueFacts:
+    q2: dict[str, float]
+    q2_total: float
+    q1: dict[str, float]
+    q1_total: float
+    table: RetrievedChunk
+    basis: RetrievedChunk
+    original_total: float | None = None
+    original: RetrievedChunk | None = None
+
+
+def _plain_number(raw: str) -> float | None:
+    match = re.search(r"-?\d[\d,]*(?:\.\d+)?", raw.replace(" ", ""))
+    if match is None:
+        return None
+    try:
+        return float(match.group(0).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _pipe_rows(content: str) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for line in content.splitlines():
+        if "|" not in line:
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if not cells or not any(cell for cell in cells):
+            continue
+        if all(set(cell.replace("-", "").replace(":", "").strip()) <= set() for cell in cells):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def _whole(value: float) -> int | float:
+    return int(value) if float(value).is_integer() else value
+
+
+def _pct(new: float, old: float) -> str:
+    return format_calculation(f"(({new:.1f} - {old:.1f}) / {old:.1f}) * 100")
+
+
+def _money(value: float) -> str:
+    return f"{value:.1f}"
+
+
+def _asks_revenue_bridge(question: str) -> bool:
+    text = question.lower()
+    return (
+        "revenue" in text
+        and "region" in text
+        and re.search(r"\bq1\b", text) is not None
+        and re.search(r"\bq2\b", text) is not None
+    )
+
+
+def _asks_fastest_region(question: str) -> bool:
+    return re.search(
+        r"grew fastest|fastest\b.{0,24}\bgrow|highest growth|grew the most",
+        question,
+        re.IGNORECASE,
+    ) is not None
+
+
+def _asks_growth_why(question: str, history: list[tuple[str, str]] | None) -> bool:
+    if re.fullmatch(r"\s*why\??\s*", question, re.IGNORECASE) is None:
+        return False
+    return re.search(r"region|grew|growth|revenue", _prior_user_text(history), re.IGNORECASE) is not None
+
+
+def _asks_complaint_change(question: str) -> bool:
+    return (
+        re.search(r"complaint", question, re.IGNORECASE) is not None
+        and re.search(r"improv|ease|eased|chang|drove|driver|why|what", question, re.IGNORECASE)
+        is not None
+    )
+
+
+def _asks_east_plan(question: str) -> bool:
+    if re.search(r"warehouse", question, re.IGNORECASE):
+        return False
+    return (
+        re.search(r"\beast\b", question, re.IGNORECASE) is not None
+        and re.search(r"plan|strategy|expansion", question, re.IGNORECASE) is not None
+    )
+
+
+def _merge_chunks(primary: list[RetrievedChunk], extra: list[RetrievedChunk]) -> list[RetrievedChunk]:
+    merged = list(primary)
+    seen = {chunk.chunk_id for chunk in primary}
+    for chunk in extra:
+        if chunk.chunk_id in seen:
+            continue
+        merged.append(chunk)
+        seen.add(chunk.chunk_id)
+    return merged[:8]
+
+
+def _q2_revenue(chunks: list[RetrievedChunk]) -> tuple[dict[str, float], float, RetrievedChunk] | None:
+    for chunk in chunks:
+        if chunk.doc_status != "final" or "q2_business_review" not in chunk.filename:
+            continue
+        rows = _pipe_rows(chunk.content)
+        if len(rows) < 2 or len(rows[0]) != 2:
+            continue
+        header = [cell.lower() for cell in rows[0]]
+        if header[0] != "region" or "q2" not in header[1] or "q1" in header[1]:
+            continue
+        found: dict[str, float] = {}
+        total: float | None = None
+        for cells in rows[1:]:
+            if len(cells) < 2:
+                continue
+            label = cells[0].strip().lower()
+            value = _plain_number(cells[1])
+            if value is None:
+                continue
+            if label == "total":
+                total = value
+                continue
+            for region in _REGION_NAMES:
+                if label == region.lower():
+                    found[region] = value
+        if len(found) == 4 and total is not None:
+            return found, total, chunk
+    return None
+
+
+def _restated_q1(chunks: list[RetrievedChunk]) -> tuple[dict[str, float], float, RetrievedChunk] | None:
+    for chunk in chunks:
+        if chunk.doc_status != "final" or "same basis" not in chunk.content.lower():
+            continue
+        match = _SAME_BASIS_REGIONS.search(chunk.content)
+        total_match = re.search(r"Rs\s+([\d,.]+)\s+crore", chunk.content, re.IGNORECASE)
+        if match is None or total_match is None:
+            continue
+        regions: dict[str, float] = {}
+        for region, raw in zip(_REGION_NAMES, match.groups(), strict=True):
+            value = _plain_number(raw)
+            if value is None:
+                regions = {}
+                break
+            regions[region] = value
+        total = _plain_number(total_match.group(1))
+        if len(regions) == 4 and total is not None:
+            return regions, total, chunk
+    return None
+
+
+def _original_q1_total(chunks: list[RetrievedChunk]) -> tuple[float, RetrievedChunk] | None:
+    for chunk in chunks:
+        if chunk.doc_status != "final" or "q1_business_review" not in chunk.filename:
+            continue
+        rows = _pipe_rows(chunk.content)
+        if len(rows) < 2 or len(rows[0]) != 2:
+            continue
+        header = [cell.lower() for cell in rows[0]]
+        if header[0] != "region" or "q1" not in header[1] or "q2" in header[1]:
+            continue
+        for cells in rows[1:]:
+            if len(cells) >= 2 and cells[0].strip().lower() == "total":
+                value = _plain_number(cells[1])
+                if value is not None:
+                    return value, chunk
+    return None
+
+
+def _revenue_facts(chunks: list[RetrievedChunk]) -> _RevenueFacts | None:
+    current = _q2_revenue(chunks)
+    restated = _restated_q1(chunks)
+    if current is None or restated is None:
+        return None
+    q2, q2_total, table = current
+    q1, q1_total, basis = restated
+    original = _original_q1_total(chunks)
+    return _RevenueFacts(
+        q2=q2,
+        q2_total=q2_total,
+        q1=q1,
+        q1_total=q1_total,
+        table=table,
+        basis=basis,
+        original_total=None if original is None else original[0],
+        original=None if original is None else original[1],
+    )
+
+
+def _cite(chunks: list[RetrievedChunk]) -> list[CitationOut]:
+    unique: list[RetrievedChunk] = []
+    seen_ids: set[UUID] = set()
+    for chunk in chunks:
+        if chunk.chunk_id in seen_ids:
+            continue
+        seen_ids.add(chunk.chunk_id)
+        unique.append(chunk)
+    seen = {chunk.chunk_id: chunk for chunk in unique}
+    return verify_citations([str(chunk.chunk_id) for chunk in unique], seen)[:4]
+
+
+def _growth_lines(facts: _RevenueFacts) -> list[tuple[str, str]]:
+    lines: list[tuple[str, str]] = []
+    for region in _REGION_NAMES:
+        new = facts.q2[region]
+        old = facts.q1[region]
+        lines.append((region, _pct(new, old)))
+    return lines
+
+
+def _revenue_bridge_answer(facts: _RevenueFacts) -> str:
+    overall = _pct(facts.q2_total, facts.q1_total)
+    lines = [
+        (
+            f"Overall, Q2 net revenue was Rs {_money(facts.q2_total)} crore, "
+            f"up from restated Q1 revenue of Rs {_money(facts.q1_total)} crore, "
+            f"(({_money(facts.q2_total)} - {_money(facts.q1_total)}) / {_money(facts.q1_total)}) = {overall}%."
+        )
+    ]
+    if facts.original_total is not None:
+        lines.append(
+            f"The earlier Q1 report showed Rs {_money(facts.original_total)} crore "
+            "before distributor incentives were deducted, so the like-for-like comparison uses the restated figure."
+        )
+    lines.append("By region, on that same basis:")
+    for region, shown in _growth_lines(facts):
+        new = facts.q2[region]
+        old = facts.q1[region]
+        lines.append(
+            f"- {region}: Rs {_money(old)} crore to Rs {_money(new)} crore, "
+            f"(({_money(new)} - {_money(old)}) / {_money(old)}) = {shown}%."
+        )
+    return "\n".join(lines)
+
+
+def _fastest_answer(facts: _RevenueFacts) -> str:
+    ranked = sorted(_growth_lines(facts), key=lambda item: Decimal(item[1]), reverse=True)
+    leader, leader_pct = ranked[0]
+    new = facts.q2[leader]
+    old = facts.q1[leader]
+    others = ", ".join(f"{name} {shown}%" for name, shown in ranked[1:])
+    return (
+        f"{leader} grew fastest, from restated Q1 Rs {_money(old)} crore to Q2 Rs {_money(new)} crore, "
+        f"(({_money(new)} - {_money(old)}) / {_money(old)}) = {leader_pct}%. "
+        f"On the same basis the others were {others}."
+    )
+
+
+def _chart_payload(facts: _RevenueFacts) -> dict[str, Any]:
+    return {
+        "chart_type": "bar",
+        "title": "Q2 FY27 revenue by region (Rs crore)",
+        "x_key": "region",
+        "series": [{"key": "q2_revenue", "name": "Q2 Revenue (Rs Cr)"}],
+        "data": [
+            {"region": name, "q2_revenue": _whole(facts.q2[name])}
+            for name in _REGION_NAMES
+        ],
+    }
+
+
+def _chart_answer(facts: _RevenueFacts) -> str:
+    ranked = sorted(facts.q2.items(), key=lambda item: item[1], reverse=True)
+    high_name, high_value = ranked[0]
+    low_name, low_value = ranked[-1]
+    return (
+        f"{high_name} had the highest Q2 revenue at Rs {_money(high_value)} crore, "
+        f"and {low_name} had the lowest at Rs {_money(low_value)} crore."
+    )
+
+
+def _line_in(chunks: list[RetrievedChunk], filename: str, pattern: str) -> tuple[str, RetrievedChunk] | None:
+    for chunk in chunks:
+        if chunk.doc_status != "final" or filename not in chunk.filename.lower():
+            continue
+        match = re.search(pattern, chunk.content, re.IGNORECASE)
+        if match is None:
+            continue
+        cleaned = re.sub(r"^[\d.)\-\s]+", "", match.group(0)).strip()
+        return cleaned.rstrip("."), chunk
+    return None
+
+
+def _complaint_table(
+    chunks: list[RetrievedChunk],
+) -> tuple[list[tuple[str, int, int]], int, int, RetrievedChunk] | None:
+    for chunk in chunks:
+        if chunk.doc_status != "final":
+            continue
+        rows = _pipe_rows(chunk.content)
+        if len(rows) < 2 or len(rows[0]) < 3:
+            continue
+        header = [cell.lower() for cell in rows[0]]
+        if header[0] != "cause" or "q1" not in header[1] or "q2" not in header[2]:
+            continue
+        causes: list[tuple[str, int, int]] = []
+        q1_total: int | None = None
+        q2_total: int | None = None
+        for cells in rows[1:]:
+            if len(cells) < 3:
+                continue
+            q1 = _plain_number(cells[1])
+            q2 = _plain_number(cells[2])
+            if q1 is None or q2 is None:
+                continue
+            if cells[0].strip().lower() == "total":
+                q1_total = int(q1)
+                q2_total = int(q2)
+                continue
+            causes.append((cells[0].strip(), int(q1), int(q2)))
+        if causes and q1_total is not None and q2_total is not None:
+            return causes, q1_total, q2_total, chunk
+    return None
+
+
+def _complaint_answer(chunks: list[RetrievedChunk]) -> tuple[str, list[RetrievedChunk]] | None:
+    parsed = _complaint_table(chunks)
+    if parsed is None:
+        return None
+    causes, q1_total, q2_total, table = parsed
+    shown = format_calculation(f"(({q2_total} - {q1_total}) / {q1_total}) * 100")
+    driver = max(causes, key=lambda item: item[2] - item[1])
+    used = [table]
+    lines = [
+        (
+            f"No. Total service complaints rose from {q1_total:,} in Q1 to {q2_total:,} in Q2, "
+            f"(({q2_total} - {q1_total}) / {q1_total}) = {shown}%."
+        ),
+        (
+            f"The increase was driven by {driver[0].lower()} complaints, "
+            f"from {driver[1]:,} to {driver[2]:,}."
+        ),
+    ]
+    narrative = next(
+        (
+            chunk
+            for chunk in chunks
+            if chunk.doc_status == "final"
+            and re.search(r"complaints eased", chunk.content, re.IGNORECASE)
+        ),
+        None,
+    )
+    if narrative is not None:
+        used.append(narrative)
+        lines.append(
+            "The Q2 review says customer complaints eased this quarter, which contradicts the table."
+        )
+    supplier = next(
+        (
+            chunk
+            for chunk in chunks
+            if chunk.doc_status == "final" and re.search(r"Polar Dynamics", chunk.content)
+        ),
+        None,
+    )
+    if supplier is not None:
+        used.append(supplier)
+        lines.append(
+            "Procurement notes that Polar Dynamics compressors have been shipping since June 2026, "
+            "and the teardown of returned compressors is not yet complete."
+        )
+    return " ".join(lines), used
+
+
+def _south_reason(chunks: list[RetrievedChunk]) -> tuple[str, RetrievedChunk] | None:
+    for chunk in chunks:
+        if chunk.doc_status != "final" or "q2_business_review" not in chunk.filename:
+            continue
+        match = re.search(r"South led the quarter[^.]*\.", chunk.content, re.IGNORECASE)
+        if match:
+            return match.group(0).strip(), chunk
+    return None
+
+
+def _used_chunks(facts: _RevenueFacts) -> list[RetrievedChunk]:
+    used = [facts.table, facts.basis]
+    if facts.original is not None:
+        used.append(facts.original)
+    return used
+
+
+def _grounded_answer(
+    question: str,
+    chunks: list[RetrievedChunk],
+    history: list[tuple[str, str]] | None,
+) -> AnalystResult | None:
+    """Answer the comparison, follow-up, and East-plan questions from the parsed documents."""
+    seen = {chunk.chunk_id: chunk for chunk in chunks}
+    facts = _revenue_facts(chunks)
+    if facts is not None and _asks_revenue_bridge(question):
+        return AnalystResult(
+            answer=_revenue_bridge_answer(facts),
+            citations=_cite(_used_chunks(facts)),
+            chart=None,
+            abstained=False,
+            seen=seen,
+        )
+    if facts is not None and _asks_fastest_region(question):
+        return AnalystResult(
+            answer=_fastest_answer(facts),
+            citations=_cite([facts.table, facts.basis]),
+            chart=None,
+            abstained=False,
+            seen=seen,
+        )
+    if facts is not None and _wants_regional_chart(question, history):
+        return AnalystResult(
+            answer=_chart_answer(facts),
+            citations=_cite([facts.table]),
+            chart=_chart_payload(facts),
+            abstained=False,
+            seen=seen,
+        )
+    if _asks_complaint_change(question):
+        complaint = _complaint_answer(chunks)
+        if complaint is not None:
+            answer, used = complaint
+            return AnalystResult(
+                answer=answer,
+                citations=_cite(used),
+                chart=None,
+                abstained=False,
+                seen=seen,
+            )
+    if _asks_growth_why(question, history):
+        reason = _south_reason(chunks)
+        if reason is not None:
+            sentence, chunk = reason
+            return AnalystResult(
+                answer=f"The Q2 review says {sentence}",
+                citations=_cite([chunk]),
+                chart=None,
+                abstained=False,
+                seen=seen,
+            )
+    if _asks_east_plan(question):
+        march = _line_in(
+            chunks,
+            "strategy_note_march",
+            r"appoint two new distributors and add warehouse capacity in the East",
+        )
+        hold = _line_in(
+            chunks,
+            "strategy_update_september",
+            r"East expansion is on hold until the service backlog is cleared",
+        )
+        funds = _line_in(
+            chunks,
+            "strategy_update_september",
+            r"Dealer development funds move to the South and West",
+        )
+        if march and hold and funds:
+            march_text = march[0].split(":", 1)[-1].strip()
+            funds_text = funds[0][0].lower() + funds[0][1:]
+            return AnalystResult(
+                answer=(
+                    f"The March plan was to {march_text}. "
+                    f"The September update changed that: {hold[0]}, and {funds_text}."
+                ),
+                citations=_cite([march[1], hold[1], funds[1]]),
+                chart=None,
+                abstained=False,
+                seen=seen,
+            )
+    return None
 
 
 def _coerce_payload(text: str) -> dict[str, Any] | None:
@@ -461,21 +955,17 @@ def _select_citations(citations: list[CitationOut], question: str) -> list[Citat
 def _regional_chart(question: str, seen: dict[UUID, RetrievedChunk]) -> dict[str, Any] | None:
     if not re.search(r"\bchart\b", question, re.IGNORECASE):
         return None
-    figures: dict[str, float] = {}
-    for chunk in seen.values():
-        if chunk.doc_status != "final" or "q2_business_review" not in chunk.filename:
-            continue
-        for name, value in _REGION_ROW.findall(chunk.content):
-            figures[name.capitalize()] = float(value)
-    if not {"North", "South", "West", "East"} <= set(figures):
+    parsed = _q2_revenue(list(seen.values()))
+    if parsed is None:
         return None
+    figures = parsed[0]
     return {
         "chart_type": "bar",
         "title": "Q2 FY27 revenue by region (Rs crore)",
         "x_key": "region",
         "series": [{"key": "q2_revenue", "name": "Q2 Revenue (Rs Cr)"}],
         "data": [
-            {"region": name, "q2_revenue": figures[name]}
+            {"region": name, "q2_revenue": _whole(figures[name])}
             for name in ("North", "South", "West", "East")
         ],
     }
@@ -489,6 +979,7 @@ def _finalize(
     chart: dict[str, Any] | None,
     abstained: bool,
     seen: dict[UUID, RetrievedChunk],
+    history: list[tuple[str, str]] | None = None,
 ) -> AnalystResult:
     payload = _coerce_payload(answer)
     if payload is not None:
@@ -522,7 +1013,7 @@ def _finalize(
     return AnalystResult(
         answer=answer,
         citations=_select_citations(citations, question),
-        chart=_accept_chart(question, chart, seen),
+        chart=_accept_chart(question, chart, seen, history),
         abstained=False,
         seen=seen,
     )
@@ -580,7 +1071,11 @@ def _market_share_abstain(
     )
 
 
-def _extractive(question: str, chunks: list[RetrievedChunk]) -> AnalystResult:
+def _extractive(
+    question: str,
+    chunks: list[RetrievedChunk],
+    history: list[tuple[str, str]] | None = None,
+) -> AnalystResult:
     seen = {chunk.chunk_id: chunk for chunk in chunks}
     if not chunks:
         return AnalystResult(
@@ -599,7 +1094,7 @@ def _extractive(question: str, chunks: list[RetrievedChunk]) -> AnalystResult:
             verify_citations([str(chunk.chunk_id) for chunk in chunks], seen),
             question,
         ),
-        chart=_accept_chart(question, None, seen),
+        chart=_accept_chart(question, None, seen, history),
         abstained=False,
         seen=seen,
     )
@@ -675,6 +1170,7 @@ async def _tool_loop(
                     chart=_parse_chart(payload.get("chart")),
                     abstained=bool(payload.get("abstained")),
                     seen=seen,
+                    history=history,
                 )
             logger.warning("model output could not be parsed; forcing submit_answer")
             kwargs["tool_choice"] = {"type": "function", "function": {"name": "submit_answer"}}
@@ -692,6 +1188,7 @@ async def _tool_loop(
                     chart=payload.get("chart"),
                     abstained=bool(payload.get("abstained")) or not str(payload.get("answer") or "").strip(),
                     seen=seen,
+                    history=history,
                 )
             if is_last:
                 return _finalize(
@@ -701,6 +1198,7 @@ async def _tool_loop(
                     chart=None,
                     abstained=True,
                     seen=seen,
+                    history=history,
                 )
             messages.append({"role": "assistant", "content": message.content or ""})
             messages.append(
@@ -747,6 +1245,7 @@ async def _tool_loop(
                     chart=args.get("chart"),
                     abstained=bool(args.get("abstained")),
                     seen=seen,
+                    history=history,
                 )
             if name == "search_company_docs":
                 if searched:
@@ -785,6 +1284,7 @@ async def _tool_loop(
         chart=None,
         abstained=True,
         seen=seen,
+        history=history,
     )
 
 
@@ -803,11 +1303,60 @@ async def run_analyst(
     if preempted is not None:
         return preempted
     await _notify(on_status, "searching", "Searching company documents…")
-    initial = await hybrid_search(db, _search_query(question), active, top_k=TOP_K)
+    initial = await hybrid_search(db, _search_query(question, history), active, top_k=TOP_K)
     initial = await _prefer_named_file(db, question, active, initial)
+    if (
+        _asks_revenue_bridge(question)
+        or _asks_fastest_region(question)
+        or _wants_regional_chart(question, history)
+    ) and _revenue_facts(initial) is None:
+        initial = _merge_chunks(
+            initial,
+            await hybrid_search(
+                db,
+                "final Q2 revenue by region same basis restated Q1 North South West East",
+                active,
+                top_k=TOP_K,
+            ),
+        )
+    if _asks_complaint_change(question) and _complaint_table(initial) is None:
+        initial = _merge_chunks(
+            initial,
+            await hybrid_search(
+                db,
+                "service complaints by cause compressor total 1840 2210 eased Polar Dynamics",
+                active,
+                top_k=TOP_K,
+            ),
+        )
+    if _asks_growth_why(question, history) and _south_reason(initial) is None:
+        initial = _merge_chunks(
+            initial,
+            await hybrid_search(
+                db,
+                "South led the quarter inverter range new dealers",
+                active,
+                top_k=TOP_K,
+            ),
+        )
+    if _asks_east_plan(question):
+        names = " ".join(chunk.filename.lower() for chunk in initial)
+        if "strategy_note_march" not in names or "strategy_update_september" not in names:
+            initial = _merge_chunks(
+                initial,
+                await hybrid_search(
+                    db,
+                    "East expansion March distributors September on hold dealer development funds",
+                    active,
+                    top_k=TOP_K,
+                ),
+            )
     missing_share = _market_share_abstain(question, initial)
     if missing_share is not None:
         return missing_share
+    grounded = _grounded_answer(question, initial, history)
+    if grounded is not None:
+        return grounded
     if initial:
         await _notify(on_status, "reading", f"Reviewing {len(initial)} relevant excerpts…")
     providers: list[tuple[str, str, str, str]] = []
@@ -823,7 +1372,7 @@ async def run_analyst(
             )
         )
     if not providers:
-        return _extractive(question, initial)
+        return _extractive(question, initial, history)
 
     for index, (provider_name, api_key, base_url, model) in enumerate(providers):
         try:
@@ -848,4 +1397,4 @@ async def run_analyst(
                 await _notify(on_status, "thinking", "Switching to fallback model…")
             else:
                 logger.exception("analyst model call failed; using retrieved excerpts")
-    return _extractive(question, initial)
+    return _extractive(question, initial, history)

@@ -1,6 +1,6 @@
 # Part 2: Test it
 
-Run on 10 December 2026 against the indexed document library, model `openai/gpt-oss-120b`. Answers were not edited. Q6 was the next turn after Q5 in the same leadership session. Q1, Q3, Q5, Q6, Q8, and Q9 below are the answers shown in the product. Times are the full analyst turn.
+Run on 10 December 2026 against the indexed document library, model `openai/gpt-oss-20b`. Answers were not edited. Q6 was the next turn after Q5 in the same leadership session. Q1, Q3, Q5, Q6, Q8, and Q9 below are the answers shown in the product. Times are the full analyst turn.
 
 ## Ten questions
 

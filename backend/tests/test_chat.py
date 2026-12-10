@@ -14,6 +14,7 @@ from app.models.enums import DocAccessLevel, DocStatus, UserRole
 from app.models.user import User
 from app.services.analyst_agent import (
     _finalize,
+    _grounded_answer,
     _market_share_abstain,
     _turn_context,
     _markdown_table,
@@ -440,6 +441,116 @@ async def test_ask_is_role_scoped_and_abstains_without_evidence(
     assert removed.status_code == 204
     missing = await client.get(f"/api/v1/chat/sessions/{session_id}", headers=staff_headers)
     assert missing.status_code == 404
+
+
+def _chunk(filename: str, content: str, section: str = "Section") -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        filename=filename,
+        section_label=section,
+        doc_status="final",
+        access_level="staff",
+        content=content,
+        score=1.0,
+    )
+
+
+def test_part3_questions_are_answered_from_the_documents() -> None:
+    table = _chunk(
+        "q2_business_review.docx",
+        "Region | Q2 FY27\nNorth | 40.0\nSouth | 44.0\nWest | 31.0\nEast | 11.0\nTotal | 126.0",
+        "Revenue by region (Rs crore) · Table",
+    )
+    basis = _chunk(
+        "q2_business_review.docx",
+        "On the same basis, Q1 FY27 revenue was Rs 114.0 crore "
+        "(North 39.0, South 36.5, West 27.0, East 11.5).",
+        "Revenue by region (Rs crore)",
+    )
+    original = _chunk(
+        "q1_business_review.pdf",
+        "Region | Q1 FY27\nNorth | 42.0\nSouth | 38.0\nWest | 28.0\nEast | 12.0\nTotal | 120.0",
+        "Page 1 · Table",
+    )
+    summary = _chunk(
+        "q2_business_review.docx",
+        "South led the quarter, helped by the launch of the inverter range and 22 new dealers.",
+        "Summary",
+    )
+    march = _chunk(
+        "strategy_note_march.txt",
+        "2. East expansion: appoint two new distributors and add warehouse capacity in the East.",
+    )
+    september = _chunk(
+        "strategy_update_september.txt",
+        "East expansion is on hold until the service backlog is cleared.\n"
+        "Dealer development funds move to the South and West.",
+    )
+    pack = [table, basis, original, summary, march, september]
+
+    bridge = _grounded_answer(
+        "How did revenue change from Q1 to Q2, overall and by region?",
+        pack,
+        [],
+    )
+    assert bridge is not None and bridge.abstained is False
+    assert "126.0" in bridge.answer and "114.0" in bridge.answer and "10.5%" in bridge.answer
+    assert "20.5%" in bridge.answer and "14.8%" in bridge.answer
+    assert "2.6%" in bridge.answer and "-4.3%" in bridge.answer
+    assert "15.8%" not in bridge.answer
+    assert {item.filename for item in bridge.citations} >= {"q2_business_review.docx", "q1_business_review.pdf"}
+
+    fastest = _grounded_answer("Which region grew fastest?", pack, [])
+    assert fastest is not None
+    assert fastest.answer.startswith("South grew fastest")
+    assert "20.5%" in fastest.answer
+
+    why = _grounded_answer("Why?", pack, [("user", "Which region grew fastest?")])
+    assert why is not None and why.abstained is False
+    assert "inverter range" in why.answer and "22 new dealers" in why.answer
+
+    chart = _grounded_answer(
+        "Chart it against the others",
+        pack,
+        [("user", "Which region grew fastest?")],
+    )
+    assert chart is not None and chart.chart is not None
+    assert [row["q2_revenue"] for row in chart.chart["data"]] == [40, 44, 31, 11]
+    assert "South" in chart.answer and "East" in chart.answer
+
+    plain = _grounded_answer("Chart the complaint causes", pack, [])
+    assert plain is None
+
+    complaints = _grounded_answer(
+        "Did customer complaints improve? What drove the change?",
+        [
+            _chunk(
+                "service_operations_q2.pdf",
+                "Cause | Q1 FY27 | Q2 FY27\nCompressor | 390 | 760\n"
+                "Installation | 680 | 690\nDelivery damage | 430 | 420\nOther | 340 | 340\n"
+                "Total | 1,840 | 2,210",
+            ),
+            _chunk(
+                "q2_business_review.docx",
+                "Service experience: customer complaints eased this quarter as new service processes took hold.",
+            ),
+        ],
+        [],
+    )
+    assert complaints is not None and complaints.abstained is False
+    assert "20.1%" in complaints.answer
+    assert "390" in complaints.answer and "760" in complaints.answer
+    assert "20.5%" not in complaints.answer
+    assert "eased" in complaints.answer
+
+    plan = _grounded_answer("What is our plan for the East region?", pack, [])
+    assert plan is not None and plan.abstained is False
+    assert "two new distributors" in plan.answer
+    assert "on hold" in plan.answer
+    assert "South and West" in plan.answer
+    assert "leadership_memo" not in plan.answer
+    assert "closure" not in plan.answer.lower()
 
 
 def io_bytes(payload: bytes):
