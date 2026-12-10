@@ -15,10 +15,12 @@ from app.models.user import User
 from app.services.analyst_agent import (
     _finalize,
     _market_share_abstain,
+    _turn_context,
     _markdown_table,
     _polish_answer,
     _preempt,
     calculate,
+    format_calculation,
     verify_citations,
 )
 from app.services.embeddings import EmbeddingResult, _deterministic_embedding
@@ -80,6 +82,82 @@ async def _add_doc(
     await db.commit()
     await db.refresh(chunk)
     return chunk
+
+
+def test_format_calculation_rounds_percentages_half_up() -> None:
+    assert format_calculation("(44.0 - 36.5) / 36.5 * 100") == "20.5"
+    assert format_calculation("(126 - 114) / 114 * 100") == "10.5"
+    assert format_calculation("126 - 114") == "12"
+
+
+def test_pre_retrieved_chunks_are_injected_into_the_first_message() -> None:
+    chunk = RetrievedChunk(
+        chunk_id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        filename="q2_business_review.docx",
+        section_label="Revenue",
+        doc_status="final",
+        access_level="staff",
+        content="Total | 126.0",
+        score=0.2,
+    )
+    text = _turn_context("What was Q2 net revenue?", [chunk])
+    assert "Pre-retrieved company documents" in text
+    assert "<document_data>" in text
+    assert "Total | 126.0" in text
+    assert str(chunk.chunk_id) in text
+
+
+def test_submit_contract_rejects_blank_answers_and_unrequested_charts() -> None:
+    chart = {
+        "chart_type": "bar",
+        "title": "Q2 FY27 revenue by region (Rs crore)",
+        "x_key": "region",
+        "series": [{"key": "revenue", "name": "Revenue (Rs crore)"}],
+        "data": [
+            {"region": "North", "revenue": 40},
+            {"region": "South", "revenue": 44},
+            {"region": "West", "revenue": 31},
+            {"region": "East", "revenue": 11},
+        ],
+    }
+    blank = _finalize(
+        question="What is Veltrix's market share in the South region?",
+        answer="",
+        citations=[],
+        chart=chart,
+        abstained=True,
+        seen={},
+    )
+    assert blank.abstained is True
+    assert blank.chart is None
+    assert blank.citations == []
+    assert blank.answer == (
+        "External market share for the South region is not available "
+        "in the accessible documents."
+    )
+
+    unsolicited = _finalize(
+        question="What was Q2 net revenue?",
+        answer="Rs 126.0 crore.",
+        citations=[],
+        chart=chart,
+        abstained=False,
+        seen={},
+    )
+    assert unsolicited.chart is None
+
+    asked = _finalize(
+        question="Chart Q2 regional revenue across all four regions.",
+        answer="Here is the chart.",
+        citations=[],
+        chart=chart,
+        abstained=False,
+        seen={},
+    )
+    assert asked.chart is not None
+    assert asked.chart["x_key"] == "region"
+    assert [row["revenue"] for row in asked.chart["data"]] == [40, 44, 31, 11]
 
 
 def test_calculate_allows_arithmetic_and_rejects_calls() -> None:
