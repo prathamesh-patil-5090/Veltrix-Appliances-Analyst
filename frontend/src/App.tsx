@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 
 import { AppShell } from './components/layout/AppShell'
 import { LeadershipRoute, ProtectedRoute } from './components/routing/ProtectedRoute'
+import ActivityPage from './pages/ActivityPage'
 import ChatPage from './pages/ChatPage'
 import DashboardPage from './pages/DashboardPage'
 import DocsPage from './pages/DocsPage'
@@ -21,6 +22,7 @@ export default function App() {
           <Route path="docs" element={<DocsPage />} />
           <Route path="profile" element={<ProfilePage />} />
           <Route element={<LeadershipRoute />}>
+            <Route path="activity" element={<ActivityPage />} />
             <Route path="users" element={<UsersPage />} />
           </Route>
         </Route>

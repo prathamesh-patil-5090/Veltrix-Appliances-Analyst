@@ -4,6 +4,7 @@ import {
   FileStack,
   LogOut,
   MessageSquare,
+  ScrollText,
   User,
   Users,
 } from 'lucide-react'
@@ -150,24 +151,44 @@ export function AppShell() {
             </NavLink>
           ))}
           {canUseLeadership && (
-            <NavLink
-              to="/users"
-              title={collapsed ? 'Users' : undefined}
-              className={linkClass}
-            >
-              {({ isActive }) => (
-                <>
-                  {isActive && (
-                    <span
-                      className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-slate-800"
-                      aria-hidden
-                    />
-                  )}
-                  <Users className="h-4 w-4 shrink-0" aria-hidden />
-                  {!collapsed && 'Users'}
-                </>
-              )}
-            </NavLink>
+            <>
+              <NavLink
+                to="/activity"
+                title={collapsed ? 'Activity' : undefined}
+                className={linkClass}
+              >
+                {({ isActive }) => (
+                  <>
+                    {isActive && (
+                      <span
+                        className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-slate-800"
+                        aria-hidden
+                      />
+                    )}
+                    <ScrollText className="h-4 w-4 shrink-0" aria-hidden />
+                    {!collapsed && 'Activity'}
+                  </>
+                )}
+              </NavLink>
+              <NavLink
+                to="/users"
+                title={collapsed ? 'Users' : undefined}
+                className={linkClass}
+              >
+                {({ isActive }) => (
+                  <>
+                    {isActive && (
+                      <span
+                        className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-slate-800"
+                        aria-hidden
+                      />
+                    )}
+                    <Users className="h-4 w-4 shrink-0" aria-hidden />
+                    {!collapsed && 'Users'}
+                  </>
+                )}
+              </NavLink>
+            </>
           )}
         </nav>
 
