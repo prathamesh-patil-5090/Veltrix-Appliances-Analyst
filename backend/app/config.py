@@ -7,7 +7,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.database_url import normalize_database_url
 
-# repo root: backend/app/config.py -> ../../
 ROOT_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE = ROOT_DIR / ".env.local"
 
@@ -33,7 +32,7 @@ class Settings(BaseSettings):
 
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    openrouter_fallback_model: str = "openrouter/free"
+    openrouter_fallback_model: str = "nvidia/nemotron-3.5-super-vl:free"
     embedding_model: str = "nvidia/nemotron-3.5-embed-1b:free"
     embedding_dim: int = 2048
 
