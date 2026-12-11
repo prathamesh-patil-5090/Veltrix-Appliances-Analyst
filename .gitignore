@@ -1,5 +1,6 @@
 # Shared secrets
 .env.local
+.env.prod
 
 # Python
 backend/venv/
