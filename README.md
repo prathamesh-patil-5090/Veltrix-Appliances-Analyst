@@ -105,9 +105,32 @@ Configured in `.env.local` (backed by `memory://` in dev or Redis/Memcached in p
 
 ---
 
-## Auth (Local)
+## Seeding Credentials & Auth
 
-Log in with `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD`. Registering additional `staff` or `leadership` users requires an admin account.
+The app starts with no users in Postgres. You create the initial superuser (`leadership` role + `is_superuser=true`) by running `backend/app/seed.py`:
+
+1. Set these variables in `.env.local` (or in Render → **Environment** for production):
+
+   ```env
+   BOOTSTRAP_ADMIN_EMAIL=admin@veltrix.com
+   BOOTSTRAP_ADMIN_PASSWORD=your-strong-password-min-8-chars
+   BOOTSTRAP_ADMIN_FULL_NAME=Bootstrap Admin
+   ```
+
+   `BOOTSTRAP_ADMIN_PASSWORD` must be at least **8 characters**.
+
+2. Run migrations and seed from `backend/` (with the virtual environment active):
+
+   ```powershell
+   cd backend
+   alembic upgrade head
+   python -m app.seed
+   ```
+
+   On Render, run `python -m app.seed` once in the service **Shell** tab after the first deploy (or run it locally against your production `DATABASE_URL`).
+
+- **Idempotent:** Re-running `python -m app.seed` with the same email will not create duplicates or overwrite an existing password; if the user exists without superuser privileges, it promotes them to superuser.
+- **Creating other users:** Sign in with the seeded admin account and register `staff` or `leadership` accounts via the **Users** page (or `POST /api/v1/auth/register`).
 
 Useful auth routes: `/api/v1/auth/login`, `/api/v1/auth/login/json`, `/api/v1/auth/refresh`, `/api/v1/auth/logout`, `/api/v1/auth/me`.
 
