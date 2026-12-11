@@ -37,8 +37,8 @@ _OPS: dict[type, Any] = {
     ast.Mult: operator.mul,
     ast.Div: operator.truediv,
     ast.USub: operator.neg,
-    ast.Pow: operator.pow,
 }
+_MAX_EXPRESSION_CHARS = 200
 
 SYSTEM_PROMPT = """You are the Veltrix Appliances trusted analyst.
 The first user message already contains this turn's pre-retrieved <document_data> chunks. Answer only from those blocks and from prior turns in this same role-scoped session. Do not answer from memory.
@@ -145,21 +145,29 @@ class AnalystResult:
 
 
 def calculate(expression: str) -> float:
-    """Safe arithmetic. Rejects names, calls, and anything that is not math."""
+    """Safe arithmetic. Rejects names, calls, exponentiation, and oversized expressions."""
+    if len(expression) > _MAX_EXPRESSION_CHARS:
+        raise ValueError("Expression is too long")
     tree = ast.parse(expression, mode="eval")
 
     def _eval(node: ast.AST) -> float:
         if isinstance(node, ast.Expression):
             return _eval(node.body)
         if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-            return float(node.value)
+            value = float(node.value)
+            if not abs(value) <= 1e12:
+                raise ValueError("Number is out of range")
+            return value
         if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
             return float(_OPS[type(node.op)](_eval(node.operand)))
         if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
             return float(_OPS[type(node.op)](_eval(node.left), _eval(node.right)))
         raise ValueError("Only numeric expressions are allowed")
 
-    return _eval(tree)
+    result = _eval(tree)
+    if not abs(result) <= 1e12:
+        raise ValueError("Result is out of range")
+    return result
 
 
 def format_calculation(expression: str) -> str:
@@ -200,12 +208,17 @@ def verify_citations(
     return verified
 
 
+def _escape_document_delimiters(text: str) -> str:
+    """Stop a retrieved chunk from closing the untrusted-data wrapper."""
+    return re.sub(r"</?\s*document_data\b[^>]*>", "[document-data]", text, flags=re.IGNORECASE)
+
+
 def _format_chunks(chunks: list[RetrievedChunk]) -> str:
     if not chunks:
         return "<document_data>\nNo accessible documents matched this query.\n</document_data>"
     blocks: list[str] = []
     for chunk in chunks:
-        text = chunk.content.strip()[:800]
+        text = _escape_document_delimiters(chunk.content.strip()[:800])
         blocks.append(
             "<document_data>\n"
             f"chunk_id: {chunk.chunk_id}\n"
@@ -1027,9 +1040,7 @@ def _preempt(question: str, role: UserRole) -> AnalystResult | None:
         re.IGNORECASE,
     ):
         return AnalystResult(
-            answer=(
-                "The East warehouse strategic plan is not in the documents available to this role."
-            ),
+            answer=_ABSTAIN,
             citations=[],
             chart=None,
             abstained=True,

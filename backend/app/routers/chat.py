@@ -541,6 +541,15 @@ async def delete_session(
     await db.commit()
 
 
+def _excel_text(value: object) -> object:
+    """Stop a cell that starts with a formula trigger from executing in Excel."""
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in "=+-@\t\r":
+        return f"'{value}"
+    return value
+
+
 def _fit_sheet(sheet, widths: dict[str, float], header_row: int = 1) -> None:
     for column, width in widths.items():
         sheet.column_dimensions[column].width = width
@@ -569,7 +578,7 @@ def _qa_rows(messages: list[ChatMessage]) -> list[list[object]]:
         if str(item.sender_role) == SenderRole.USER:
             if question is not None:
                 number += 1
-                rows.append([number, question.content, "", "no", "", ""])
+                rows.append([number, _excel_text(question.content), "", "no", "", ""])
             question = item
             continue
         number += 1
@@ -579,17 +588,17 @@ def _qa_rows(messages: list[ChatMessage]) -> list[list[object]]:
         rows.append(
             [
                 number,
-                question.content if question is not None else "",
-                item.content,
+                _excel_text(question.content if question is not None else ""),
+                _excel_text(item.content),
                 "yes" if item.abstained else "no",
                 item.latency_ms if item.latency_ms is not None else "",
-                sources,
+                _excel_text(sources),
             ]
         )
         question = None
     if question is not None:
         number += 1
-        rows.append([number, question.content, "", "no", "", ""])
+        rows.append([number, _excel_text(question.content), "", "no", "", ""])
     return rows
 
 
@@ -619,7 +628,7 @@ async def export_session(
             [
                 item.turn_index,
                 str(item.sender_role),
-                item.content,
+                _excel_text(item.content),
                 "yes" if item.abstained else "no",
                 item.latency_ms if item.latency_ms is not None else "",
             ]
@@ -641,9 +650,9 @@ async def export_session(
                 [
                     item.turn_index,
                     citation.document_filename,
-                    citation.section_label,
+                    _excel_text(citation.section_label),
                     citation.doc_status,
-                    citation.snippet,
+                    _excel_text(citation.snippet),
                 ]
             )
     _fit_sheet(audit, {"A": 16, "B": 36, "C": 28, "D": 14, "E": 72})

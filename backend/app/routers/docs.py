@@ -166,6 +166,18 @@ async def upload_document(
     ):
         requested = DocAccessLevel.STAFF
 
+    if not _viewer_is_leadership(current_user):
+        from app.services.ingest import build_object_key
+
+        object_key = build_object_key(file.filename or "")
+        existing = await db.execute(select(Document).where(Document.s3_key == object_key))
+        current = existing.scalar_one_or_none()
+        if current is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Staff cannot replace an existing document",
+            )
+
     try:
         result = await ingest_document(
             db=db,

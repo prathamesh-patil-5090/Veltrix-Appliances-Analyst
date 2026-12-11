@@ -198,6 +198,45 @@ async def test_reupload_replaces_chunks(
 
 
 @pytest.mark.asyncio
+async def test_staff_cannot_replace_an_existing_document(
+    client: AsyncClient,
+    staff_user: User,
+    admin_user: User,
+    mock_s3: MagicMock,
+) -> None:
+    admin_headers = await _login(client, "admin@veltrix.example", "adminpass123")
+    staff_headers = await _login(client, "staff@veltrix.example", "staffpass123")
+    created = await client.post(
+        "/api/v1/docs/upload",
+        headers=admin_headers,
+        files={
+            "file": (
+                "q2_business_review.txt",
+                b"RESTRICTED: Leadership only. Final Q2 revenue is Rs 126.0 crore for leadership.",
+                "text/plain",
+            )
+        },
+        data={"access_level": "leadership"},
+    )
+    assert created.status_code == 201, created.text
+
+    blocked = await client.post(
+        "/api/v1/docs/upload",
+        headers=staff_headers,
+        files={
+            "file": (
+                "q2_business_review.txt",
+                b"Forged staff upload that tries to replace the leadership revenue review.",
+                "text/plain",
+            )
+        },
+        data={"access_level": "staff"},
+    )
+    assert blocked.status_code == 403
+    assert "replace" in blocked.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
 async def test_identical_reupload_is_already_up_to_date(
     client: AsyncClient,
     admin_user: User,
